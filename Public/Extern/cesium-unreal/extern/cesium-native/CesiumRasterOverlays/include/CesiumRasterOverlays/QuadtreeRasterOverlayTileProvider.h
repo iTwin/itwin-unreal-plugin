@@ -169,8 +169,7 @@ private:
   static LoadedRasterOverlayImage combineImages(
       const CesiumGeometry::Rectangle& targetRectangle,
       const CesiumGeospatial::Projection& projection,
-      std::vector<CesiumUtility::ResultPointer<LoadedQuadtreeImage>>&& images,
-      int32_t maximumTextureSize);
+      std::vector<CesiumUtility::ResultPointer<LoadedQuadtreeImage>>&& images);
 
   uint32_t _minimumLevel;
   uint32_t _maximumLevel;

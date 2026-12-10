@@ -29,13 +29,7 @@ enum class EITwinGizmo2DHorizontalMode : uint8
 	//! vertical axis).
 	RotateZ,
 	//! Bounds-sized horizontal frame with uniform scale handles.
-	ScaleXY,
-	//! Two crossed vertical arc arrows over the anchor, oriented along the gizmo axes (world axes
-	//! by default, the selection's local axes for the cut-out plane - see the orientation provider
-	//! passed to Show): one lying in the YZ plane of those axes (rotate the selection around their
-	//! X axis), one in their XZ plane (rotate around their Y axis). Used for the cut-out plane,
-	//! whose rotation around its own normal is meaningless.
-	RotateXY
+	ScaleXY
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnITwinTransform2DGizmoPressed, bool, bHeightDrag);
@@ -65,10 +59,6 @@ public:
 	using FHeightProvider = TFunction<TOptional<double>()>;
 	//! Four world-space corners of the selection's horizontal footprint, in perimeter order.
 	using FFootprintProvider = TFunction<bool(TArray<FVector>&)>;
-	//! World-space orientation of the gizmo axes (see AITwinInteractiveTool::GetGizmo2DAxesRotation):
-	//! orients the crossed rotation arcs (RotateXY) and the vertical arrow, so the visuals match the
-	//! local-axis drags of the cut-out plane. World axes (identity) when not provided.
-	using FOrientationProvider = TFunction<FQuat()>;
 
 	//! Show the gizmo around the given anchor. The anchor is re-projected every frame, so the gizmo
 	//! follows the item when it moves (or when the camera moves).
@@ -76,15 +66,13 @@ public:
 	//! \param bInShowZArrow Show the vertical (up) arrow (change the height).
 	//! \param InSizeFactor Scale factor applied to the on-screen size of the gizmo (1 is the compact
 	//!        size used for spline points).
-	//! \param InOrientationProvider Optional orientation of the gizmo axes (default: world axes).
 	void Show(FAnchorProvider InAnchorProvider,
 		EITwinGizmo2DHorizontalMode InHorizontalMode = EITwinGizmo2DHorizontalMode::TranslateXY,
 		bool bInShowZArrow = false,
 		float InSizeFactor = 1.f,
 		FRadiusProvider InRadiusProvider = {},
 		FHeightProvider InHeightProvider = {},
-		FFootprintProvider InFootprintProvider = {},
-		FOrientationProvider InOrientationProvider = {});
+		FFootprintProvider InFootprintProvider = {});
 
 	//! Hide the gizmo (and reset the external highlight).
 	void Hide();
@@ -97,13 +85,6 @@ public:
 
 	//! Set the normal/highlighted colors of the arrows.
 	void SetColors(const FLinearColor& InNormalColor, const FLinearColor& InHighlightColor);
-
-	//! Rotation axis matching the arc grabbed last in RotateXY mode: EAxis::X for the arc lying in
-	//! the YZ plane of the gizmo axes, EAxis::Y for the arc in their XZ plane (the gizmo axes are
-	//! the cut-out plane's local axes, see FOrientationProvider); EAxis::None when the current mode
-	//! has no per-axis regions (or nothing was pressed). Meant to be queried from an OnGizmoPressed
-	//! handler, to start the rotation around the right axis.
-	EAxis::Type GetPressedRotationAxis() const;
 
 	//! Broadcast when one of the arrows is pressed with the left mouse button. The parameter is true
 	//! if the vertical (up) arrow was pressed (height change), false for the horizontal part (move on
@@ -140,14 +121,6 @@ private:
 	//! at a given angle.
 	void BuildArcPolylines(const TFunction<bool(double AngleRad, FVector2D& OutLocal)>& PointAtAngle);
 
-	//! Build the two crossed rotation arcs of the RotateXY mode (4 sub-polylines: each arc is split
-	//! at its top into two halves matching the hit regions - 0-1 for the first arc, 2-3 for the
-	//! second one - with a screen-space arrow head at each lower extremity), given a function
-	//! providing the on-screen position of the point of an arc at a given angle (0 is horizontal,
-	//! PI/2 is the top of the arch).
-	void BuildCrossedArcPolylines(
-		const TFunction<bool(int32 ArcIndex, double AngleRad, FVector2D& OutLocal)>& PointAtAngle);
-
 	//! Fallback: screen-space (flat) geometry, used when the perspective projection is degenerate.
 	void BuildFlatArrows();
 	void BuildScaleFrame(const TArray<FVector2D>& Corners);
@@ -179,7 +152,6 @@ private:
 	FRadiusProvider RadiusProvider;
 	FHeightProvider HeightProvider;
 	FFootprintProvider FootprintProvider;
-	FOrientationProvider OrientationProvider;
 
 	EITwinGizmo2DHorizontalMode HorizontalMode = EITwinGizmo2DHorizontalMode::TranslateXY;
 	bool bShowZArrow = false;
@@ -195,6 +167,4 @@ private:
 	//! Tracked separately for the horizontal part and the vertical arrow.
 	bool bPressedHighlightHorizontal = false;
 	bool bPressedHighlightZ = false;
-	//! Index (0-3) of the horizontal hit region pressed last (see GetPressedRotationAxis).
-	int32 LastPressedHorizontalRegion = INDEX_NONE;
 };

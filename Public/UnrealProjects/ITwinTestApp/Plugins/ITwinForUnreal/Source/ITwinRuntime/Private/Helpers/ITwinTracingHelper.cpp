@@ -386,7 +386,7 @@ namespace
 				: Cast<AITwinIModel>(Tileset->GetOwner()) ? "iModel"
 				: Cast<AITwinRealityData>(Tileset->GetOwner()) ? "reality data" : "other";
 			FVector const& Start = Traces[TraceIndex].Start;
-			BE_LOGW("Tracing", (bNormalRequest ? "normal" : "height") << " sample failed: "
+			BE_LOGW("PreciseTracing", (bNormalRequest ? "normal" : "height") << " sample failed: "
 				<< Reason << ", source=" << Source << ", index=" << TraceIndex << ", start_cm=("
 				<< Start.X << ", " << Start.Y << ", " << Start.Z << "), sample_z_cm=" << SampleZ
 				<< ", round=" << Query.Round);
@@ -395,7 +395,7 @@ namespace
 		void DeliverResults()
 		{
 			if (FailureCount > MaxFailureLogs)
-				BE_LOGW("Tracing", (bNormalRequest ? "normal" : "height") << " query: "
+				BE_LOGW("PreciseTracing", (bNormalRequest ? "normal" : "height") << " query: "
 					<< (FailureCount - MaxFailureLogs) << " additional sample failure logs suppressed");
 			if (!World.IsValid())
 				Hits.Init(FHitResult(), Traces.Num());
@@ -565,7 +565,7 @@ namespace
 						QueryIndex);
 					if (!Result.SampleSuccess && WarningCount > 0 && !bReportedWarnings && FailureCount <= MaxFailureLogs)
 					{
-						BE_LOGW("Tracing", "Cesium returned " << WarningCount
+						BE_LOGW("PreciseTracing", "Cesium returned " << WarningCount
 							<< " warning(s) for this batch; warning text omitted");
 						bReportedWarnings = true;
 					}

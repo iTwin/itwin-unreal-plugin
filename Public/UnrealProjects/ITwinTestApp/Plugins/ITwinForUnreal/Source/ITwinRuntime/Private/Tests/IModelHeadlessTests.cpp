@@ -255,39 +255,6 @@ void UIModelHeadlessTestsHelper::OnSavedViewDeleted(bool bSuccess, FString Saved
 	OnExtraRequestResponseReceived();
 }
 
-void UIModelHeadlessTestsHelper::OnSavedViewGroupAdded(bool bSuccess, FSavedViewGroupInfo const& SavedViewGroupInfo)
-{
-	BE_ASSERT(bSuccess);
-	BE_ASSERT(SavedViewGroupInfo.DisplayName == TEXT("AdvViz Test"));
-	BE_ASSERT(SavedViewGroupInfo.Id == TEXT("AMJliDLjx-VNj42_8Kfon6VOGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ"));
-	BE_ASSERT(SavedViewGroupInfo.bShared == true);
-	BE_ASSERT(SavedViewGroupInfo.bReadOnly == false);
-
-	auto* IModel = Impl->GetIModel();
-	if (IModel && bSuccess)
-	{
-		IModel->AddSavedView(TEXT("View"), SavedViewGroupInfo.Id);
-
-		FITwinIOAsyncCallbackPtr AsyncCallback = Impl->GetAsyncCallback();
-		if (AsyncCallback)
-		{
-			AsyncCallback->OnRequestStarted();
-		}
-	}
-
-	OnExtraRequestResponseReceived();
-}
-
-void UIModelHeadlessTestsHelper::OnSavedViewAdded(bool bSuccess, FSavedViewInfo const& SavedViewInfo)
-{
-	BE_ASSERT(bSuccess);
-	BE_ASSERT(SavedViewInfo.DisplayName == TEXT("View"));
-	BE_ASSERT(SavedViewInfo.Id == TEXT("AGrdtcUYTg5FqKss8XdJofpOGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ"));
-	BE_ASSERT(SavedViewInfo.bShared == true);
-
-	OnExtraRequestResponseReceived();
-}
-
 void UIModelHeadlessTestsHelper::OnElementPropertiesRetrieved(bool bSuccess, const FElementProperties& ElementProps, const FString& ElementId)
 {
 	BE_ASSERT(bSuccess);
@@ -504,8 +471,8 @@ bool FIModelHeadlessTest::RunTest(const FString& /*Parameters*/)
 
 					FBox AABB = UITwinUtilityLibrary::GetUnrealAxisAlignBoundingBox(Tileset);
 					UTEST_TRUE(TEXT("GetUnrealAxisAlignBoundingBox"), (bool)AABB.IsValid);
-					UTEST_EQUAL_TOLERANCE(TEXT("AABB Min"), AABB.Min, FVector(-51210.0402796, -51200.0402704, -51210.0805421), 1e-7f);
-					UTEST_EQUAL_TOLERANCE(TEXT("AABB Max"), AABB.Max, FVector(51200.0402717, 51210.0402783, 51200.0805578), 1e-7f);
+					UTEST_EQUAL_TOLERANCE(TEXT("AABB Min"), AABB.Min, FVector(-51210.0402796, -51200.0402704, -51210.0805421), 1e-7);
+					UTEST_EQUAL_TOLERANCE(TEXT("AABB Max"), AABB.Max, FVector(51200.0402717, 51210.0402783, 51200.0805578), 1e-7);
 				}
 
 				const FProjectExtents* Extents = IModel->GetProjectExtents();
@@ -525,11 +492,11 @@ bool FIModelHeadlessTest::RunTest(const FString& /*Parameters*/)
 					auto const Location = IModelTsf.GetLocation();
 					auto const Rotator = IModelTsf.Rotator();
 					auto const Scale = IModelTsf.GetScale3D();
-					UTEST_EQUAL_TOLERANCE(TEXT("IModel Location"), Location, FVector(-6667.5975038, 7939.4499217, -9044.4565289), 1e-7f);
+					UTEST_EQUAL_TOLERANCE(TEXT("IModel Location"), Location, FVector(-6667.5975038, 7939.4499217, -9044.4565289), 1e-7);
 					UTEST_EQUAL_TOLERANCE(TEXT("IModel Pitch"), Rotator.Pitch, 0.0, 1e-7);
 					UTEST_EQUAL_TOLERANCE(TEXT("IModel Yaw"), Rotator.Yaw, -90.0, 1e-7);
 					UTEST_EQUAL_TOLERANCE(TEXT("IModel Roll"), Rotator.Roll, -45.0, 1e-7);
-					UTEST_EQUAL_TOLERANCE(TEXT("IModel Scale"), Scale, FVector(-100., 100., 100.), 1e-7f);
+					UTEST_EQUAL_TOLERANCE(TEXT("IModel Scale"), Scale, FVector(-100., 100., 100.), 1e-7);
 				}
 
 				IModel->ShowConstructionData(false);
@@ -689,8 +656,6 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 				// Scene ID retrieved by looking for the default scene name.
 				UTEST_EQUAL(TEXT("GetSceneID"), DecoHelper->GetSceneID(), FString(TEXT("b0814356-cbf0-4c4f-8f05-02a636cefa2d")));
 
-				UIModelHeadlessTestsHelper& HelperObject = UIModelHeadlessTestsHelper::Instance();
-
 				// Saved views
 				UTEST_TRUE(TEXT("Has loaded saved views"), IModel->AreSavedViewsLoaded());
 				AITwinSavedView* SV_001 = IModel->GetITwinSavedViewActor(TEXT("ABIyuxws235Ku90nw9sCS05OGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ"));
@@ -706,10 +671,13 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 					UTEST_EQUAL(TEXT("Saved view 002 Name"), SV_002->DisplayName, FString(TEXT("view 002")));
 					UTEST_EQUAL(TEXT("Saved view 003 Name"), SV_003->DisplayName, FString(TEXT("view 003")));
 				}
+
 				if (SV_001)
 				{
 					// Test requests on a saved view. Each one will add an additional request to the queue,
 					// so we need to call OnRequestStarted.
+
+					UIModelHeadlessTestsHelper& HelperObject = UIModelHeadlessTestsHelper::Instance();
 					SV_001->RetrievedInfoEvent.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewInfoRetrieved);
 					SV_001->UpdateSavedView();
 					AsyncCallback->OnRequestStarted();
@@ -736,11 +704,6 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 					AsyncCallback->OnRequestStarted();
 				}
 
-				// Add a saved view group and then a saved view to it.
-				IModel->SavedViewGroupAdded.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewGroupAdded);
-				IModel->SavedViewAdded.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewAdded);
-				IModel->AddSavedViewGroup(TEXT("AdvViz Test"));
-				AsyncCallback->OnRequestStarted();
 				return true;
 			};
 

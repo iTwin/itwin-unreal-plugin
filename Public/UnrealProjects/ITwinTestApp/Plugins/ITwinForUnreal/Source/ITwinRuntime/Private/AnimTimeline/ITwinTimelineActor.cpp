@@ -1051,63 +1051,6 @@ public:
 
 			newClip->bSynchroAnim = clip->bSynchroAnim;
 			newClip->bAtmoAnim = clip->bAtmoAnim;
-
-			CopyClipTargets(*clip, newClipIdx);
-		}
-	}
-
-	//! Gives the clip at DstIdx the same follow / look-at targets as Src (runtime-only data, not
-	//! part of the SDK key-frames). Proxies are never shared: each clip gets its own.
-	void CopyClipTargets(ClipData const& Src, int DstIdx)
-	{
-		ClipData* Dst = GetClip(DstIdx);
-		if (!Dst)
-			return;
-
-		if (AITwinCameraTargetActor const* SrcFollow = Src.GetFollowProxy())
-		{
-			AITwinPopulation* Pop = nullptr;
-			int32 InstanceIdx = INDEX_NONE;
-			if (SrcFollow->GetInstanceTarget(Pop, InstanceIdx) && Pop)
-			{
-				const bool bFollowRotation =
-					SrcFollow->GetFollowSpace() == AITwinCameraTargetActor::EFollowSpace::FullRelative;
-				TOptional<FTransform> Offset;
-				if (SrcFollow->HasFollowOffset())
-					Offset = SrcFollow->GetFollowOffset();
-				if (SetClipFollowTarget(DstIdx, Pop, InstanceIdx, bFollowRotation, Offset))
-				{
-					if (AITwinCameraTargetActor* DstFollow = Dst->GetFollowProxy())
-					{
-						if (SrcFollow->GetTargetKey())
-							DstFollow->SetTargetKey(*SrcFollow->GetTargetKey());
-					}
-				}
-			}
-		}
-
-		if (AITwinCameraTargetActor const* SrcTrack = Src.GetTrackingProxy())
-		{
-			bool bCopied = false;
-			AITwinPopulation* Pop = nullptr;
-			int32 InstanceIdx = INDEX_NONE;
-			if (SrcTrack->GetInstanceTarget(Pop, InstanceIdx) && Pop)
-				bCopied = SetClipTrackingTarget(DstIdx, Pop, InstanceIdx);
-			else if (SrcTrack->IsFixedWorldTarget())
-				bCopied = SetClipTrackingWorldTarget(DstIdx, SrcTrack->GetActorLocation());
-			if (bCopied)
-			{
-				if (AITwinCameraTargetActor* DstTrack = Dst->GetTrackingProxy())
-				{
-					if (SrcTrack->GetTargetKey())
-						DstTrack->SetTargetKey(*SrcTrack->GetTargetKey());
-				}
-				auto const* SrcCam = Cast<ACineCameraActor>(Src.GetCamera());
-				auto* DstCam = Cast<ACineCameraActor>(Dst->GetCamera());
-				if (SrcCam && DstCam)
-					DstCam->LookatTrackingSettings.LookAtTrackingInterpSpeed =
-						SrcCam->LookatTrackingSettings.LookAtTrackingInterpSpeed;
-			}
 		}
 	}
 
@@ -1157,10 +1100,7 @@ public:
 		{
 			return;
 		}
-		// Proxies and modifier belong to the clip object, which the SDK moves as a whole, so they
-		// follow it. Only the per-index view ownership (current clip) must be refreshed.
 		timeline_->MoveClip(indexSrc, indexDst);
-		UpdateTrackingViewOwnership();
 	}
 
 	bool HasAnyPlaybackOwnershipTargets() const
@@ -3274,17 +3214,6 @@ bool AITwinTimelineActor::HasClipTrackingTarget(int clipIdx) const
 	ClipData const* clip = Impl->GetClipConst(clipIdx);
 	// GetClipConst is const; the proxy getter must be const too (it is above).
 	return clip && clip->GetTrackingProxy() != nullptr;
-}
-
-bool AITwinTimelineActor::GetClipTrackingTarget(int clipIdx, AITwinPopulation*& OutPopulation, int32& OutInstanceIndex) const
-{
-	if (!Impl)
-		return false;
-	ClipData const* clip = Impl->GetClipConst(clipIdx);
-	AITwinCameraTargetActor const* Proxy = clip ? clip->GetTrackingProxy() : nullptr;
-	if (!Proxy)
-		return false;
-	return Proxy->GetInstanceTarget(OutPopulation, OutInstanceIndex);
 }
 
 void AITwinTimelineActor::SetClipTrackingInterpSpeed(int clipIdx, float Speed)

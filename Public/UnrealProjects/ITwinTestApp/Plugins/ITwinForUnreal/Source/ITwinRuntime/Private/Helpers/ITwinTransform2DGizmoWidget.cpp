@@ -41,28 +41,6 @@ namespace
 	constexpr int32 ArcNumParts = 4;
 	constexpr int32 ArcSegmentsPerPart = 8;
 
-	// Crossed rotation arcs (RotateXY): vertical arches over the anchor, each spanning
-	// [XYArcStartAngle, PI - XYArcStartAngle] (0 is horizontal, PI/2 the top of the arch).
-	constexpr double XYArcStartAngle = UE_DOUBLE_PI * 25. / 180.;
-	// Tilt applied to the flat (degenerate-projection) fallback arches, so the 2 arcs stay distinct.
-	constexpr double XYArcFlatTilt = UE_DOUBLE_PI * 20. / 180.;
-
-	// Append a screen-space arrow head at the last point of the polyline, along its direction.
-	void AddScreenSpaceArrowHead(TArray<FVector2D>& Polyline, float HeadSize)
-	{
-		if (Polyline.Num() < 2)
-			return;
-		const FVector2D Tip = Polyline.Last();
-		const FVector2D Prev = Polyline[Polyline.Num() - 2];
-		const FVector2D Dir2D = (Tip - Prev).GetSafeNormal();
-		if (Dir2D.IsNearlyZero())
-			return;
-		const FVector2D Perp2D(-Dir2D.Y, Dir2D.X);
-		const FVector2D Wing1 = Tip - Dir2D * HeadSize + Perp2D * HeadSize;
-		const FVector2D Wing2 = Tip - Dir2D * HeadSize - Perp2D * HeadSize;
-		Polyline.Append({ Wing1, Tip, Wing2 });
-	}
-
 	TWeakObjectPtr<UITwinTransform2DGizmoWidget> GSharedTransform2DGizmo;
 }
 
@@ -141,8 +119,7 @@ bool UITwinTransform2DGizmoWidget::Initialize()
 void UITwinTransform2DGizmoWidget::UpdateHorizontalCursors()
 {
 	const EMouseCursor::Type HorizontalCursor =
-		(HorizontalMode == EITwinGizmo2DHorizontalMode::RotateZ
-			|| HorizontalMode == EITwinGizmo2DHorizontalMode::RotateXY)
+		(HorizontalMode == EITwinGizmo2DHorizontalMode::RotateZ)
 		? EMouseCursor::GrabHand
 		: (HorizontalMode == EITwinGizmo2DHorizontalMode::ScaleXY
 			? EMouseCursor::ResizeSouthEast : EMouseCursor::CardinalCross);
@@ -161,14 +138,12 @@ void UITwinTransform2DGizmoWidget::Show(FAnchorProvider InAnchorProvider,
 	float InSizeFactor /*= 1.f*/,
 	FRadiusProvider InRadiusProvider /*= {}*/,
 	FHeightProvider InHeightProvider /*= {}*/,
-	FFootprintProvider InFootprintProvider /*= {}*/,
-	FOrientationProvider InOrientationProvider /*= {}*/)
+	FFootprintProvider InFootprintProvider /*= {}*/)
 {
 	AnchorProvider = MoveTemp(InAnchorProvider);
 	RadiusProvider = MoveTemp(InRadiusProvider);
 	HeightProvider = MoveTemp(InHeightProvider);
 	FootprintProvider = MoveTemp(InFootprintProvider);
-	OrientationProvider = MoveTemp(InOrientationProvider);
 	HorizontalMode = InHorizontalMode;
 	bShowZArrow = bInShowZArrow;
 	SizeFactor = FMath::Max(InSizeFactor, 0.25f);
@@ -189,11 +164,9 @@ void UITwinTransform2DGizmoWidget::Hide()
 	RadiusProvider = nullptr;
 	HeightProvider = nullptr;
 	FootprintProvider = nullptr;
-	OrientationProvider = nullptr;
 	bExternallyHighlighted = false;
 	bPressedHighlightHorizontal = false;
 	bPressedHighlightZ = false;
-	LastPressedHorizontalRegion = INDEX_NONE;
 	SetVisibility(ESlateVisibility::Collapsed);
 }
 
@@ -215,18 +188,6 @@ void UITwinTransform2DGizmoWidget::SetColors(const FLinearColor& InNormalColor, 
 
 void UITwinTransform2DGizmoWidget::HandleHorizontalArrowPressed()
 {
-	// Remember which region was pressed (the pressed button is the hovered one: overlapping
-	// regions - the crossed arcs cross at their top - are disambiguated by Slate, which routes
-	// both hover and press to the topmost widget).
-	LastPressedHorizontalRegion = INDEX_NONE;
-	for (int32 ArrowIndex = 0; ArrowIndex < 4 && ArrowIndex < ArrowButtons.Num(); ++ArrowIndex)
-	{
-		if (ArrowButtons[ArrowIndex] && ArrowButtons[ArrowIndex]->IsHovered())
-		{
-			LastPressedHorizontalRegion = ArrowIndex;
-			break;
-		}
-	}
 	// Keep the arrows highlighted until the mouse button is released (see NativeTick).
 	bPressedHighlightHorizontal = true;
 	OnGizmoPressed.Broadcast(false /*bHeightDrag*/);
@@ -251,19 +212,6 @@ bool UITwinTransform2DGizmoWidget::IsAnyHorizontalArrowHovered() const
 bool UITwinTransform2DGizmoWidget::IsZArrowHovered() const
 {
 	return ArrowButtons.Num() > 4 && ArrowButtons[4] && ArrowButtons[4]->IsHovered();
-}
-
-EAxis::Type UITwinTransform2DGizmoWidget::GetPressedRotationAxis() const
-{
-	if (HorizontalMode != EITwinGizmo2DHorizontalMode::RotateXY
-		|| LastPressedHorizontalRegion < 0 || LastPressedHorizontalRegion > 3)
-	{
-		return EAxis::None;
-	}
-	// Regions 0-1: arc lying in the YZ plane of the gizmo axes (rotation around their X axis);
-	// regions 2-3: arc in their XZ plane (rotation around their Y axis). The gizmo axes are the
-	// cut-out plane's local axes, see FOrientationProvider and BuildCrossedArcPolylines.
-	return (LastPressedHorizontalRegion < 2) ? EAxis::X : EAxis::Y;
 }
 
 bool UITwinTransform2DGizmoWidget::UpdateScreenPosition()
@@ -328,58 +276,22 @@ void UITwinTransform2DGizmoWidget::BuildArcPolylines(
 		return;
 	}
 	// Add an arrow head at one extremity of the arc (in screen space, pointing along the arc).
-	AddScreenSpaceArrowHead(ArcParts[ArcNumParts - 1], ArrowHead * SizeFactor);
-	for (TArray<FVector2D>& Part : ArcParts)
+	const float ScaledHead = ArrowHead * SizeFactor;
+	auto const AddHead = [ScaledHead](TArray<FVector2D>& Polyline)
 	{
-		ProjectedArrows.Add(MoveTemp(Part));
-	}
-}
-
-void UITwinTransform2DGizmoWidget::BuildCrossedArcPolylines(
-	const TFunction<bool(int32 ArcIndex, double AngleRad, FVector2D& OutLocal)>& PointAtAngle)
-{
-	// Two crossed arc arrows, each split at its top into two halves matching the hit regions (same
-	// indexing as ArrowButtons: 0-1 for the first arc, 2-3 for the second one). Each half starts at
-	// the top of the arch, so that the arrow head appended at its last point sits at the lower
-	// extremity of the arc (one head at each end of each arc arrow).
-	constexpr double HalfSweep = UE_DOUBLE_PI / 2. - XYArcStartAngle;
-	constexpr int32 NumParts = 4;
-	bool bAllProjected = true;
-	TArray<TArray<FVector2D>> ArcParts;
-	ArcParts.Reserve(NumParts);
-	for (int32 PartIndex = 0; PartIndex < NumParts && bAllProjected; ++PartIndex)
-	{
-		const int32 ArcIndex = PartIndex / 2;
-		const double SweepSign = (PartIndex % 2 == 0) ? -1. : 1.;
-		TArray<FVector2D> Polyline;
-		Polyline.Reserve(ArcSegmentsPerPart + 1);
-		for (int32 PointIndex = 0; PointIndex <= ArcSegmentsPerPart; ++PointIndex)
-		{
-			const double Angle = UE_DOUBLE_PI / 2.
-				+ SweepSign * HalfSweep * PointIndex / ArcSegmentsPerPart;
-			FVector2D PointLocal;
-			if (!PointAtAngle(ArcIndex, Angle, PointLocal))
-			{
-				bAllProjected = false;
-				break;
-			}
-			Polyline.Add(PointLocal);
-		}
-		if (bAllProjected)
-		{
-			AddScreenSpaceArrowHead(Polyline, ArrowHead * SizeFactor);
-			ArcParts.Add(MoveTemp(Polyline));
-		}
-	}
-	if (!bAllProjected || ArcParts.Num() != NumParts)
-	{
-		// Degenerate projection: no crossed arcs this frame.
-		for (int32 PartIndex = 0; PartIndex < NumParts; ++PartIndex)
-		{
-			ProjectedArrows.AddDefaulted();
-		}
-		return;
-	}
+		if (Polyline.Num() < 2)
+			return;
+		const FVector2D Tip = Polyline.Last();
+		const FVector2D Prev = Polyline[Polyline.Num() - 2];
+		const FVector2D Dir2D = (Tip - Prev).GetSafeNormal();
+		if (Dir2D.IsNearlyZero())
+			return;
+		const FVector2D Perp2D(-Dir2D.Y, Dir2D.X);
+		const FVector2D Wing1 = Tip - Dir2D * ScaledHead + Perp2D * ScaledHead;
+		const FVector2D Wing2 = Tip - Dir2D * ScaledHead - Perp2D * ScaledHead;
+		Polyline.Append({ Wing1, Tip, Wing2 });
+	};
+	AddHead(ArcParts[ArcNumParts - 1]);
 	for (TArray<FVector2D>& Part : ArcParts)
 	{
 		ProjectedArrows.Add(MoveTemp(Part));
@@ -429,19 +341,6 @@ void UITwinTransform2DGizmoWidget::BuildFlatArrows()
 		BuildArcPolylines([&Center, ScaledTip](double AngleRad, FVector2D& OutLocal) -> bool
 		{
 			OutLocal = Center + FVector2D(FMath::Cos(AngleRad), FMath::Sin(AngleRad)) * ScaledTip;
-			return true;
-		});
-	}
-	else if (HorizontalMode == EITwinGizmo2DHorizontalMode::RotateXY)
-	{
-		// Flat (screen-space) crossed arc arrows, tilted in opposite directions so both stay
-		// distinct in this degenerate fallback.
-		BuildCrossedArcPolylines(
-			[&Center, ScaledTip](int32 ArcIndex, double AngleRad, FVector2D& OutLocal) -> bool
-		{
-			const double Angle = AngleRad + (ArcIndex == 0 ? -XYArcFlatTilt : XYArcFlatTilt);
-			// NB: the screen Y axis points down, hence the -sin for an upward arch.
-			OutLocal = Center + FVector2D(FMath::Cos(Angle), -FMath::Sin(Angle)) * ScaledTip;
 			return true;
 		});
 	}
@@ -528,15 +427,6 @@ void UITwinTransform2DGizmoWidget::UpdateProjectedArrows(APlayerController& Play
 		return true;
 	};
 
-	// Orientation of the gizmo axes: world-aligned by default; the cut-out plane supplies its own
-	// orientation, so the crossed rotation arcs and the vertical arrow follow its local axes and
-	// match the plane-local drags.
-	FQuat AxesRotation = OrientationProvider ? OrientationProvider() : FQuat::Identity;
-	if (AxesRotation.ContainsNaN())
-		AxesRotation = FQuat::Identity;
-	else
-		AxesRotation.Normalize();
-
 	const double StartRatio = ArrowStart / ArrowTip;
 	const double HeadRatio = ArrowHead / ArrowTip;
 
@@ -590,20 +480,6 @@ void UITwinTransform2DGizmoWidget::UpdateProjectedArrows(APlayerController& Play
 		});
 		// NB: BuildArcPolylines adds 4 (possibly empty) polylines in all cases.
 	}
-	else if (HorizontalMode == EITwinGizmo2DHorizontalMode::RotateXY)
-	{
-		// Two crossed arc arrows arching over the anchor along the gizmo axes (the cut-out plane's
-		// local axes): the arc lying in the YZ plane of those axes rotates the selection around
-		// their X axis (hit regions 0-1), the arc in their XZ plane around their Y axis (hit
-		// regions 2-3). The arcs keep a constant apparent size: the bounds-based radius provider is
-		// not used here (the cut-out plane bounds are meaningless for the gizmo size).
-		BuildCrossedArcPolylines([&](int32 ArcIndex, double AngleRad, FVector2D& OutLocal) -> bool
-		{
-			return ProjectToLocal(ITwin::Transform2DGizmo::GetCrossedArcPoint(
-				ArcIndex, AngleRad, AnchorWorldPosition, ArmWorld, AxesRotation), OutLocal);
-		});
-		// NB: BuildCrossedArcPolylines adds 4 (possibly empty) polylines in all cases.
-	}
 	else if (HorizontalMode == EITwinGizmo2DHorizontalMode::ScaleXY)
 	{
 		TArray<FVector> WorldCorners;
@@ -638,9 +514,8 @@ void UITwinTransform2DGizmoWidget::UpdateProjectedArrows(APlayerController& Play
 			ProjectedArrows.AddDefaulted();
 		}
 	}
-	// Vertical (up) arrow: project the shaft in 3D along the gizmo Z axis (world up by default, the
-	// cut-out plane's normal when an orientation provider is set), but build the arrow head in
-	// screen space (a 3D head on that axis has no privileged plane facing the camera).
+	// Vertical (up) arrow: project the shaft in 3D, but build the arrow head in screen space (a 3D
+	// head on the vertical axis has no privileged plane facing the camera).
 	if (bAllProjected)
 	{
 		if (!bShowZArrow)
@@ -649,7 +524,6 @@ void UITwinTransform2DGizmoWidget::UpdateProjectedArrows(APlayerController& Play
 		}
 		else
 		{
-			const FVector UpAxis = AxesRotation.GetAxisZ();
 			const TOptional<double> HeightOffset = HeightProvider ? HeightProvider() : TOptional<double>();
 			const bool bHasHeightOffset = HeightOffset.IsSet() && FMath::IsFinite(HeightOffset.GetValue());
 			const double ZStart = bHasHeightOffset
@@ -657,8 +531,8 @@ void UITwinTransform2DGizmoWidget::UpdateProjectedArrows(APlayerController& Play
 				: ArmWorld * ZArrowStart / ArrowTip;
 			const double ZTip = ZStart + ArmWorld * (ZArrowTip - ZArrowStart) / ArrowTip;
 			FVector2D StartLocal, TipLocal;
-			if (ProjectToLocal(AnchorWorldPosition + UpAxis * ZStart, StartLocal)
-				&& ProjectToLocal(AnchorWorldPosition + UpAxis * ZTip, TipLocal)
+			if (ProjectToLocal(AnchorWorldPosition + FVector(0., 0., ZStart), StartLocal)
+				&& ProjectToLocal(AnchorWorldPosition + FVector(0., 0., ZTip), TipLocal)
 				&& !(TipLocal - StartLocal).IsNearlyZero())
 			{
 				const float ScaledHead = ArrowHead * SizeFactor;
@@ -674,8 +548,7 @@ void UITwinTransform2DGizmoWidget::UpdateProjectedArrows(APlayerController& Play
 			}
 			else
 			{
-				// Looking straight along the arrow axis: the arrow degenerates to a point, don't
-				// show it.
+				// Looking straight down: the vertical arrow degenerates to a point, don't show it.
 				ProjectedArrows.AddDefaulted();
 			}
 		}
@@ -770,32 +643,12 @@ int32 UITwinTransform2DGizmoWidget::NativePaint(const FPaintArgs& Args, const FG
 		InWidgetStyle, bParentEnabled);
 
 	// Draw the arrows, as projected around the anchor (see UpdateProjectedArrows). The horizontal
-	// part and the vertical arrow are highlighted independently (and in RotateXY mode, each of the
-	// two crossed arcs highlights independently too).
+	// part and the vertical arrow are highlighted independently.
 	const FLinearColor HorizontalColor =
 		(bExternallyHighlighted || bPressedHighlightHorizontal || IsAnyHorizontalArrowHovered())
 		? HighlightColor : NormalColor;
 	const FLinearColor ZColor = (bExternallyHighlighted || bPressedHighlightZ || IsZArrowHovered())
 		? HighlightColor : NormalColor;
-	auto const ColorForArrow = [this, &HorizontalColor, &ZColor](int32 ArrowIndex) -> FLinearColor
-	{
-		if (ArrowIndex >= 4)
-			return ZColor;
-		if (HorizontalMode != EITwinGizmo2DHorizontalMode::RotateXY)
-			return HorizontalColor;
-		// Highlight the grabbed/hovered arc only (regions 0-1: first arc, 2-3: second arc).
-		const int32 PairStart = (ArrowIndex / 2) * 2;
-		const auto IsRegionHovered = [this](int32 RegionIndex)
-		{
-			return RegionIndex < ArrowButtons.Num() && ArrowButtons[RegionIndex]
-				&& ArrowButtons[RegionIndex]->IsHovered();
-		};
-		const bool bPairPressed = bPressedHighlightHorizontal
-			&& LastPressedHorizontalRegion >= PairStart && LastPressedHorizontalRegion < PairStart + 2;
-		return (bExternallyHighlighted || bPairPressed
-				|| IsRegionHovered(PairStart) || IsRegionHovered(PairStart + 1))
-			? HighlightColor : NormalColor;
-	};
 	if (!ProjectedScaleFrame.IsEmpty())
 		UWidgetBlueprintLibrary::DrawLines(Context, ProjectedScaleFrame, HorizontalColor,
 			true /*bAntiAlias*/, ArrowThickness);
@@ -804,7 +657,7 @@ int32 UITwinTransform2DGizmoWidget::NativePaint(const FPaintArgs& Args, const FG
 		if (ProjectedArrows[ArrowIndex].IsEmpty())
 			continue;
 		UWidgetBlueprintLibrary::DrawLines(Context, ProjectedArrows[ArrowIndex],
-			ColorForArrow(ArrowIndex),
+			(ArrowIndex < 4) ? HorizontalColor : ZColor,
 			true /*bAntiAlias*/, ArrowThickness);
 	}
 	const int32 NewLayerId = FMath::Max(LayerId, Context.MaxLayer);

@@ -379,8 +379,8 @@ bool FDigitalTwinManagerTest::RunTest(const FString& /*Parameters*/)
 					UTEST_EQUAL_TOLERANCE(TEXT("Longitude"), CartographicProps->Longitude, -81.378958, 0.00001);
 					UTEST_EQUAL_TOLERANCE(TEXT("Height"), CartographicProps->Height, 0., 0.00001);
 					auto const Box = Access->GetBoundingBox();
-					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Min"), Box.Min, FVector(630548989.4374, 43815180.3656, -553417217.0169), 1.e-3f);
-					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Max"), Box.Max, FVector(630665593.4598, 43960857.8952, -553265852.4191), 1.e-3f);
+					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Min"), Box.Min, FVector(630548989.4374, 43815180.3656, -553417217.0169), 1.e-3);
+					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Max"), Box.Max, FVector(630665593.4598, 43960857.8952, -553265852.4191), 1.e-3);
 
 					auto Access2 = Access->Clone();
 					UTEST_EQUAL(TEXT("Clone access Model Link"), Access2->GetModelLink(), std::make_pair(EITwinModelType::RealityData, RealityDataToLoad));

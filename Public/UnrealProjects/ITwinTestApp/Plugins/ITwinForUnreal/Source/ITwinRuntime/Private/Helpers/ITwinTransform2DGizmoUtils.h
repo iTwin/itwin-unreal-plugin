@@ -54,21 +54,6 @@ namespace ITwin::Transform2DGizmo
 		return true;
 	}
 
-	// Point of one of the two crossed rotation arc arrows of the 2D gizmo (RotateXY mode), given
-	// the orientation of the gizmo axes (identity: world axes; the cut-out plane passes its own
-	// orientation so the arcs follow its local axes): arc 0 lies in the YZ plane of those axes
-	// (rotation around their X axis), arc 1 in their XZ plane (rotation around their Y axis). The
-	// angle is 0 on the axes' XY plane and PI/2 at the top of the arch, where both arcs cross
-	// (along the axes' Z direction - the plane normal for the cut-out plane).
-	inline FVector GetCrossedArcPoint(int32 ArcIndex, double AngleRad,
-		const FVector& Anchor, double Radius, const FQuat& AxesRotation = FQuat::Identity)
-	{
-		const double Cos = FMath::Cos(AngleRad) * Radius;
-		const double Sin = FMath::Sin(AngleRad) * Radius;
-		return Anchor + AxesRotation.RotateVector(
-			(ArcIndex == 0) ? FVector(0., Cos, Sin) : FVector(Cos, 0., Sin));
-	}
-
 	// Project cursor motion onto the original pivot-to-handle direction, preserving scale signs
 	// and proportions. The factor cannot cross zero and invert the item.
 	inline TOptional<double> GetUniformScaleFactor(const FVector2D& StartOffset,

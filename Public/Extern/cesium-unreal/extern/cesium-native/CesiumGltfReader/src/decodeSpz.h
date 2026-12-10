@@ -2,8 +2,7 @@
 
 namespace CesiumGltfReader {
 struct GltfReaderResult;
-struct SpzDecoderOptions;
 
-void decodeSpz(GltfReaderResult& readGltf, const SpzDecoderOptions& options);
+void decodeSpz(GltfReaderResult& readGltf);
 bool hasSpzExtension(GltfReaderResult& readGltf);
 } // namespace CesiumGltfReader

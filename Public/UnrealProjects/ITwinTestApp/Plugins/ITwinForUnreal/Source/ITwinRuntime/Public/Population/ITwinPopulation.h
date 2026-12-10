@@ -20,7 +20,6 @@
 #include <ITwinRuntime/Private/Compil/AfterNonUnrealIncludes.h>
 
 #include <memory>
-#include <optional>
 #include <string>
 
 #include "ITwinPopulation.generated.h"
@@ -96,9 +95,7 @@ public:
 
 	//! Enables or disables collisions for all existing populations. This allows or disables
 	//! intersecting with the population instances using ray tracing.
-	static void EnableCollisions(UWorld* InWorld,
-		std::optional<bool> EnableForObjectsOpt,
-		std::optional<bool> EnableForClippingOpt);
+	static void EnableCollisions(UWorld* InWorld, bool bEnable, bool bEnableForClipping);
 
 	AITwinPopulation();
 
@@ -191,9 +188,6 @@ public:
 	void SetInstanceColorVariation(int32 instanceIndex, const FVector& v);
 	inline bool SetInstanceColorVariationUEOnly(int32 instanceIndex, const FVector& v, bool bMarkRenderStateDirty = true);
 
-
-	// Selection management
-
 	UFUNCTION(Category = "iTwin",
 		BlueprintCallable)
 	void SetSelectedInstanceIndex(int32 InstanceIndex);
@@ -207,23 +201,6 @@ public:
 	UFUNCTION(Category = "iTwin",
 		BlueprintCallable)
 	bool HasSelectedInstance() const {	return SelectedInstanceIndex != INDEX_NONE; }
-
-	// Hovering management
-
-	UFUNCTION(Category = "iTwin",
-		BlueprintCallable)
-	void SetHoveredInstanceIndex(int32 InstanceIndex);
-
-	UFUNCTION(Category = "iTwin",
-		BlueprintCallable)
-	int32 GetHoveredInstanceIndex() const {
-		return HoveredInstanceIndex;
-	}
-
-	UFUNCTION(Category = "iTwin",
-		BlueprintCallable)
-	bool HasHoveredInstance() const { return HoveredInstanceIndex != INDEX_NONE; }
-
 
 	AdvViz::SDK::RefID GetInstanceRefId(int32 instanceIndex) const;
 	int32 GetInstanceIndexFromRefId(const AdvViz::SDK::RefID& refId) const;
@@ -335,22 +312,18 @@ private:
 	// Content/Clipping/Clipping/M_TranslucentWithEdges)
 	static constexpr int32 NUM_CUSTOM_FLOATS_PER_INSTANCE = 5;
 
-	// The selection float will be used for both selection and hovering: hovering will be indicated by
-	// a value of 0.5, selection by a value of 1.0, and no selection/hovering by a value of 0.0.
 	static constexpr int32 CUSTOM_FLOAT_SELECTION_INDEX =	3;
 	static constexpr int32 CUSTOM_FLOAT_OPACITY_INDEX =		4;
 
 
 	void AddInstances(int32 numInst);
 	void RemoveInstances(int32 numInst);
-	void ResetSelectionAndHovering();
 
 	inline bool CheckInstanceCount() const;
 
 	FORCEINLINE void CheckNumCustomDataFloats(UInstancedStaticMeshComponent& MeshComponent);
 
 	inline bool SetInstanceSelectedUEOnly(int32 InstanceIndex, bool bSelected, bool bMarkRenderStateDirty = true);
-	inline bool SetInstanceSelectionFloatValue(int32 InstanceIndex, float Value, bool bMarkRenderStateDirty = true);
 
 	void UpdateInstanceIndicesAfterRemoval(std::vector<int32_t> const& IndicesInReversedOrder,
 		AdvViz::SDK::RefID const& GroupId, bool bHasUsedRemoveAtSwap);
@@ -378,7 +351,6 @@ private:
 	FTransform BaseTransform = FTransform::Identity;
 
 	int32 SelectedInstanceIndex = INDEX_NONE;
-	int32 HoveredInstanceIndex = INDEX_NONE;
 
 	bool bIsSplinePopulation = false;
 	bool bIsPartOfPathAnimation = false;

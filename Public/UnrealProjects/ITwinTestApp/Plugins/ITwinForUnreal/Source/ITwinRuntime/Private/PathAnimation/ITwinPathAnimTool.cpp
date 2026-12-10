@@ -328,8 +328,6 @@ public:
 	void UpdateAnimatedObjects(FAnimPathIdentifier PathHandle, float DeltaTime, float FrameDeltaTime, bool bTimelineMode);
 	void UpdateAllAnimatedObjects(float DeltaTime);
 
-	void CollectLoadedAssets(UITwinAnimPathHelper* PathHelper, TArray<FString>& OutAssets) const;
-
 	// Verifies whether the populations for the path assets are fully loaded.
 	bool ArePopulationsFullyLoaded(UITwinAnimPathHelper* PathHelper, bool bCreateIfNeeded, bool bShouldHaveInstances);
 	void DoPopulatePathObjects(UITwinAnimPathHelper* PathHelper);
@@ -664,30 +662,6 @@ bool AITwinPathAnimTool::FImpl::TryLoadArticulatedVehicle(UITwinAnimPathHelper* 
 	return false;
 }
 
-void AITwinPathAnimTool::FImpl::CollectLoadedAssets(UITwinAnimPathHelper* PathHelper, TArray<FString>& OutAssets) const
-{
-	OutAssets.Empty();
-	if (!PathHelper || !PathHelper->SplineHelper.IsValid())
-		return;
-	auto InstGroupId = DecorationHelper->GetInstancesGroupIdForSpline(*(PathHelper->SplineHelper));
-	auto Assets = PathHelper->Get3DObjectPaths();
-	for (auto asset : Assets)
-	{
-		if (IsArticulatedVehicle(asset))
-		{
-			// Articulated assets do not have a population actor to trigger their
-			// request. Track them through the same component attempt as other assets.
-			const EITwinComponentLoadState state = DecorationHelper->GetComponentLoadState(asset);
-			if (DecorationHelper->GetComponentLoadState(asset) == EITwinComponentLoadState::Ready)
-				OutAssets.Add(asset);
-			continue;
-		}
-
-		if (DecorationHelper->GetPopulation(asset, InstGroupId) != nullptr)
-			OutAssets.Add(asset);
-	}
-}
-
 bool AITwinPathAnimTool::FImpl::ArePopulationsFullyLoaded(UITwinAnimPathHelper* PathHelper, bool bCreateIfNeeded, bool bShouldHaveInstances)
 {
 	if (!PathHelper || !PathHelper->SplineHelper.IsValid())
@@ -695,8 +669,6 @@ bool AITwinPathAnimTool::FImpl::ArePopulationsFullyLoaded(UITwinAnimPathHelper* 
 	auto InstGroupId = DecorationHelper->GetInstancesGroupIdForSpline(*(PathHelper->SplineHelper));
 	auto Assets = PathHelper->Get3DObjectPaths();
 	bool bAllLoaded = true;
-	// Iterate through all assets, and for each check whether the corresponding population is loaded,
-	// or trigger its loading if needed.
 	for (auto asset : Assets)
 	{
 		if (IsArticulatedVehicle(asset))
@@ -1283,12 +1255,9 @@ void AITwinPathAnimTool::FImpl::PopulatePathObjects(UITwinAnimPathHelper* PathHe
 	// Delay adding objects to path until all items have been completely loaded from the component center.
 	TWeakObjectPtr<AITwinPathAnimTool> weakOwner(&Owner);
 	TWeakObjectPtr<UITwinAnimPathHelper> weakPath(PathHelper);
-	// Captured by value, so each new call to PopulatePathObjects (eg. upon a subsequent scene load, which
-	// also replaces the pending delayed call thanks to UniqueDelayedCall) restarts the timeout window.
-	const double waitStartTime = FPlatformTime::Seconds();
 	std::string const delayedCallId = "RetryPopulatePath_" + std::to_string(reinterpret_cast<uintptr_t>(PathHelper));
 	AdvViz::SDK::UniqueDelayedCall(delayedCallId,
-		[weakOwner, weakPath, bOnSceneLoad, populationVersion, waitStartTime]() -> AdvViz::SDK::DelayedCall::EReturnedValue
+		[weakOwner, weakPath, bOnSceneLoad, populationVersion]() -> AdvViz::SDK::DelayedCall::EReturnedValue
 		{
 			if (!weakOwner.IsValid() || !weakPath.IsValid() || !weakOwner->Impl->DecorationHelper.IsValid())
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
@@ -1301,30 +1270,14 @@ void AITwinPathAnimTool::FImpl::PopulatePathObjects(UITwinAnimPathHelper* PathHe
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
 			if (wait == EITwinComponentLoadWait::InFlight)
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
-			// DecorationHelper returned EITwinComponentLoadWait::NoFailures, therefore it has successfully
-			// finished loading all the requested components. Normally, at this point all the populations 
-			// required for the animation path should be available. However, if for some reason scene was
-			// not saved correctly, the populations might never get resolved and path objects will remain
-			// static. To prevent this, we still trigger path animation finalization after a delay.
-			constexpr double PopulationWaitTimeoutInSeconds = 10.;
-			const double waitedTime = FPlatformTime::Seconds() - waitStartTime;
-			const bool bFullyLoaded = weakOwner->Impl->ArePopulationsFullyLoaded(weakPath.Get(), false, bOnSceneLoad);
-			if (!bFullyLoaded && waitedTime <= PopulationWaitTimeoutInSeconds)
-				return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
-			if (!bFullyLoaded)
+			if (weakOwner->Impl->ArePopulationsFullyLoaded(weakPath.Get(), false, bOnSceneLoad))
 			{
-				// First, let's remove assets that failed to load.
-				BE_LOGW("PathAnim", "Populations of path " << TCHAR_TO_UTF8(*weakPath->GetPathName())
-					<< " still not fully loaded after " << waitedTime
-					<< " seconds - populating path objects anyway.");
-				TArray<FString> LoadedAssets;
-				weakOwner->Impl->CollectLoadedAssets(weakPath.Get(), LoadedAssets);
-				if (LoadedAssets.Num() != weakPath->Get3DObjectPaths().Num())
-					weakPath->Set3DObjects(LoadedAssets);
+				weakOwner->Impl->DoPopulatePathObjects(weakPath.Get());
+				weakPath->GetUpdateState().MarkRepopulateDone();
+				return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
 			}
-			weakOwner->Impl->DoPopulatePathObjects(weakPath.Get());
-			weakPath->GetUpdateState().MarkRepopulateDone();
-			return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
+
+			return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
 		},
 		0.25f);
 }

@@ -24,7 +24,7 @@ struct FCesiumMetadataValue;
 struct FCesiumMetadataValueType;
 #endif
 
-namespace CesiumTilesetJson {
+namespace Cesium3DTiles {
 struct PropertyStatistics;
 }
 
@@ -169,7 +169,7 @@ FString GetSwizzleForEncodedType(ECesiumEncodedMetadataType Type);
 #endif
 
 FCesiumMetadataValue getValueForSemantic(
-    const CesiumTilesetJson::PropertyStatistics& propertyStatistics,
+    const Cesium3DTiles::PropertyStatistics& propertyStatistics,
     const FCesiumMetadataValueType& propertyType,
     ECesiumMetadataStatisticSemantic semantic);
 

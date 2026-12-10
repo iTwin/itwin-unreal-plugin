@@ -98,8 +98,6 @@ public:
 	void ClearFollowOffset();
 	bool HasFollowOffset() const { return bHasFollowOffset; }
 	EFollowSpace GetFollowSpace() const { return FollowSpace; }
-	//! Static offset last given to SetFollowOffset (ignores the animated offset keys).
-	FTransform const& GetFollowOffset() const { return FollowOffset; }
 
 	//! Editor mode: the view is no longer re-placed every frame outside playback, so that the user
 	//! can move the camera freely (the offset is then captured by the next key-frame). The view is
@@ -162,8 +160,6 @@ public:
 
 	// Force a sync from current ISM instance transform to this proxy actor.
 	void RefreshFromInstance();
-
-	bool GetInstanceTarget(AITwinPopulation*& OutPopulation, int32& OutInstanceIndex) const;
 
 private:
 	enum class ETargetKind : uint8

@@ -100,11 +100,7 @@ function (be_create_plugin_packager_target pluginName projectDir)
 		# an installed (official) build (and maybe not even with our "faked installed" source build anyway...)
 		# Note: had to remove "./" before "${RunUATBaseName}" otherwise I got "'.' is not an executable command"
 		set(runUatCommand ${CMAKE_COMMAND} -E env
-			  # Reproduce build settings from Public/CMake/BuildConfiguration.xml.in:
 				UnrealBuildTool_WindowsPlatform__CompilerVersion="${BE_GENERATOR_TOOLSET}"
-				UnrealBuildTool_BuildConfiguration__bWarningsAsErrors=true
-				UnrealBuildTool_BuildConfiguration__DeprecationWarningLevel=Off
-			  # Add some more plugin-only settings:
 				# Not sure it is equivalent to the attrib command below: there are probably other consequences of having read-only sources...
 				UnrealBuildTool_BuildConfiguration__bUseAdaptiveUnityBuild=false
 				UnrealBuildTool_BuildConfiguration__bForceUnityBuild=true
@@ -717,7 +713,7 @@ function (be_add_unreal_project projectDir)
 		# Import the .vcxproj as a new CMake target.
 			include_external_msproject (${projectName}_Editor "${projectAbsDir}/Intermediate/ProjectFiles_be/${projectName}.vcxproj")
 		# Since Unreal uses its own specific set of configs, we have to map them to CMake configs.
-		if (BE_USE_OFFICIAL_UNREAL OR BE_UNREAL_NO_DEBUG) # no Debug_Editor config there!
+		if (BE_USE_OFFICIAL_UNREAL) # no Debug_Editor config there!
 			set(_mapCfgDebug DebugGame_Editor)
 		else()
 			set(_mapCfgDebug Debug_Editor)
@@ -892,10 +888,7 @@ function (be_add_unreal_project projectDir)
 			add_dependencies (${projectName}_Shipping ${projectDependencies})
 		endif()
 	endif ()
-	# The *_Packaged targets cook content and thus we need to build the Editor even for Shipping only (eg. ADO agents).
-	# Cooking is done with UnrealEditor-Cmd, which loads the project's editor modules, which is why they are compiled
-	# along the Editor, and with the Development_Editor configuration/
-	# UAT is called with -nocompileeditor/-skipbuildeditor, so the Editor target must be built beforehand, hence these deps.
+	# The *_packaged targets will launch the Editor build, hence these dependencies.
 	if (NOT FOR_VERACODE)
 		add_dependencies (${projectName}_Game_Packaged ${projectName}_Editor)
 		add_dependencies (${projectName}_Shipping_Packaged ${projectName}_Editor)

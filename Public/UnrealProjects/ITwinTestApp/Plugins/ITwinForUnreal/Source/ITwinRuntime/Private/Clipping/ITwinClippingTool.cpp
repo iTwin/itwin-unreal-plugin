@@ -450,13 +450,10 @@ void AITwinClippingTool::OnActivatePicking(bool bActivate)
 			Impl->ShowOnlyProxiesOfType(CurrentSelection->first, /*bIsolationMode*/true);
 		else
 			Impl->SetAllEffectProxiesVisibility(true);
-		// Enable collision for cutout proxies, so that hovering and selection can work.
-		AITwinPopulation::EnableCollisions(GetWorld(), std::nullopt, true);
 	}
 	else
 	{
 		Impl->HideAllEffectProxies();
-		AITwinPopulation::EnableCollisions(GetWorld(), std::nullopt, false);
 	}
 }
 
@@ -636,8 +633,6 @@ void AITwinClippingTool::Deactivate()
 	ActivationEvent.Broadcast(false);
 
 	Impl->HideAllEffectProxies();
-
-	AITwinPopulation::EnableCollisions(GetWorld(), std::nullopt, false);
 }
 
 bool AITwinClippingTool::HasEffectListListener() const

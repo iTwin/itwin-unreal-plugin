@@ -25,7 +25,7 @@ function(check_ue_build_ver ue_root out_var message_severity)
 		set(${out_var} "${beUECurVer}" PARENT_SCOPE)
 		message("Found ${beUECurVer} in ${ue_root}/Engine/Build/InstalledBuild.txt")
 		# TODO: got the msg AFTER sync was needed even tho beUECurVer == BE_UNREAL_VERSION_USED!! (this sync feature will probably not be used anyway...)
-		if (NOT "${${out_var}}" STREQUAL "${BE_UNREAL_VERSION_USED}" AND NOT "${message_severity}" STREQUAL "NO_MESSAGE")
+		if (NOT ${${out_var}} STREQUAL ${BE_UNREAL_VERSION_USED} AND NOT "${message_severity}" STREQUAL "NO_MESSAGE")
 			message(${message_severity} "${ue_root}/Engine/Build/InstalledBuild.txt found but declared Unreal Engine build version '${beUECurVer}' does not match current expected version '${BE_UNREAL_VERSION_USED}'")
 		endif()
 	endif()
@@ -47,14 +47,23 @@ option(BE_RSYNC_DELETE_LOCAL "When using our Unreal fork and syncing with EONNAS
 
 include (be_file_utils)
 
-set(BE_CURRENT_UE_VERSION_BASED_ON "UE_5.8")
-set(BE_CURRENT_FULL_UE_VERNUM_BASED_ON "5.8.4") # used by the yaml pipeline to determine the BeUE fork branch, eg. advviz-ue5.6.1
+set(BE_CURRENT_UE_VERSION_BASED_ON "UE_5.6")
+set(BE_CURRENT_FULL_UE_VERNUM_BASED_ON "5.6.1") # used by the yaml pipeline to determine the BeUE fork branch, eg. advviz-ue5.6.1
 set(BE_OPENSSL_VERSION_STRING_OFFICIAL_BASED_ON "1.1.1t")
 set(BE_OPENSSL_PORT_VERSION_STRING_OFFICIAL_BASED_ON "0")
 set(BE_TINYXML2_VERSION_STRING_OFFICIAL_BASED_ON "9.0.0")
+# Current build hash of Bentley's fork of Unreal: we can't just put any string in InstalledBuild.txt
+# because UnrealVersionSelector.exe will use the build hash nonetheless to write in the Windows registry.
+# Note: if the folder has already been registered, the build hash it is associated with is NOT updated
+# when calling UnrealVersionSelector.exe in rsync_be_unreal again when 'incrementing' the build hash...
+set(BE_CURRENT_BE_UE_VERSION "A5DAEB5B-4462-EC2C-0618-E5A4B687C453")
 set(BE_OPENSSL_VERSION_STRING_BEUE "3.5.9")
 set(BE_OPENSSL_PORT_VERSION_STRING_BEUE "3")
 set(BE_TINYXML2_VERSION_STRING_BEUE "9.0.0")
+# List all previous versions here separated by semi-colons, in reverse chronological order... :-o
+# Was used for when we just switched version (for a source build), so it is not yet registered...
+# REMOVED - blame here - too hacky (would be needed too in cesium-unreal/extern/vcpkg-overlays/openssl/portfile.cmake.in ... :/)
+#set(BE_PREVIOUS_BE_UE_VERSIONS "B79D9580-4636-69E5-D2AB-B3BB5FD07FA4;5E699E31-4C52-BB3F-DA2D-08B4FA498767")
 set(BE_UNREAL_VERSION_USED) # will be set to one of the above
 
 set(BE_CURRENT_UE_VERSION_IS_REGISTERED OFF)
@@ -70,37 +79,31 @@ if (BE_USE_OFFICIAL_UNREAL)
 	set(BE_TINYXML2_VERSION_STRING "${BE_TINYXML2_VERSION_STRING_OFFICIAL_BASED_ON}")
 else()
 	set(BE_IS_USING_BENTLEY_UNREAL 1) # written in a .h
-	if (BE_CURRENT_BE_UE_VERSION)
-		message("Using Unreal Engine built from source (version hash: ${BE_CURRENT_BE_UE_VERSION}, based on UE ${BE_CURRENT_FULL_UE_VERNUM_BASED_ON})")
-		set(BE_UNREAL_VERSION_USED ${BE_CURRENT_BE_UE_VERSION})
-		set(BE_UNREAL_ROOT_REG_VALUE "{${BE_UNREAL_VERSION_USED}}")
-	else()
-		message("Using Unreal Engine built from source, based on UE ${BE_CURRENT_FULL_UE_VERNUM_BASED_ON})")
-	endif()
+	message("Using Unreal Engine built from source (version hash: ${BE_CURRENT_BE_UE_VERSION}, based on UE ${BE_CURRENT_FULL_UE_VERNUM_BASED_ON})")
 	set(BE_UNREAL_ROOT_REG_KEY "HKEY_CURRENT_USER/Software/Epic Games/Unreal Engine/Builds")
+	set(BE_UNREAL_VERSION_USED ${BE_CURRENT_BE_UE_VERSION})
+	set(BE_UNREAL_ROOT_REG_VALUE "{${BE_UNREAL_VERSION_USED}}")
 	# Used in cesium-unreal's overlay port of openssl that points at UE's version: don't forget to increment the port-version
-	# (to rebuild dependees like s2geometry and gRPC ^^) whenever changes are made on BeUE's openssl to fix CVEs... :-°
+	# (to rebuild dependees like s2geometry and gRPC ^^) whenever changes are made on BeUE's openssl 1.1.1 to fix CVEs... :-°
 	# (only for header changes actually, since those are all static libs)
 	set(BE_OPENSSL_VERSION_STRING "${BE_OPENSSL_VERSION_STRING_BEUE}")
 	set(BE_OPENSSL_PORT_VERSION_STRING "${BE_OPENSSL_PORT_VERSION_STRING_BEUE}")
 	set(BE_TINYXML2_VERSION_STRING "${BE_TINYXML2_VERSION_STRING_BEUE}")
 endif()
-if (BE_UNREAL_ROOT_REG_VALUE)
-	cmake_host_system_information(RESULT regResult QUERY WINDOWS_REGISTRY "${BE_UNREAL_ROOT_REG_KEY}"
-								  VALUE ${BE_UNREAL_ROOT_REG_VALUE} VIEW 64 ERROR_VARIABLE regErr)
-	if (regErr)
-		message("Reg key query for UE install failed with: ${regErr}")
-		message("Note: \"cannot find the file specified\" really means the key or the value was not found.")
+cmake_host_system_information(RESULT regResult QUERY WINDOWS_REGISTRY "${BE_UNREAL_ROOT_REG_KEY}"
+							  VALUE ${BE_UNREAL_ROOT_REG_VALUE} VIEW 64 ERROR_VARIABLE regErr)
+if (regErr)
+	message("Reg key query for UE install failed with: ${regErr}")
+	message("Note: \"cannot find the file specified\" really means the key or the value was not found.")
+else()
+	message("Reg key query for UE install returned: ${regResult}")
+	if (EXISTS "${regResult}")
+		string(STRIP "${regResult}" REGISTERED_UE_ROOT)
+		string(REPLACE "\\" "/" REGISTERED_UE_ROOT "${REGISTERED_UE_ROOT}")
+		set(BE_CURRENT_UE_VERSION_IS_REGISTERED ON)
+		set(_UEChosenFrom "Windows registry key for the current UE version")
 	else()
-		message("Reg key query for UE install returned: ${regResult}")
-		if (EXISTS "${regResult}")
-			string(STRIP "${regResult}" REGISTERED_UE_ROOT)
-			string(REPLACE "\\" "/" REGISTERED_UE_ROOT "${REGISTERED_UE_ROOT}")
-			set(BE_CURRENT_UE_VERSION_IS_REGISTERED ON)
-			set(_UEChosenFrom "Windows registry key for the current UE version")
-		else()
-			message("Ignoring value returned by reg key query: path does not exist")
-		endif()
+		message("Ignoring value returned by reg key query: path does not exist")
 	endif()
 endif()
 
@@ -108,7 +111,7 @@ if (BE_CURRENT_UE_VERSION_IS_REGISTERED)
 	check_ue_build_ver("${REGISTERED_UE_ROOT}" ueBuildVerFound NO_MESSAGE)
 	if (BE_USE_OFFICIAL_UNREAL AND NOT ${ueBuildVerFound} STREQUAL ${BE_CURRENT_UE_VERSION_BASED_ON})
 		message(FATAL_ERROR "Version mismatch when checking the registered official Unreal found in registry at ${REGISTERED_UE_ROOT}/Engine/Build/InstalledBuild.txt: ${ueBuildVerFound} != ${BE_CURRENT_UE_VERSION_BASED_ON}")
-	elseif (NOT BE_USE_OFFICIAL_UNREAL AND NOT "${ueBuildVerFound}" STREQUAL "${BE_CURRENT_BE_UE_VERSION}")
+	elseif (NOT BE_USE_OFFICIAL_UNREAL AND NOT ${ueBuildVerFound} STREQUAL ${BE_CURRENT_BE_UE_VERSION})
 		# In fact this is the nominal situation when our Unreal fork has a new build version!
 		# message(FATAL_ERROR "Version mismatch when checking the registered Bentley-Unreal found in registry at ${REGISTERED_UE_ROOT}/Engine/Build/InstalledBuild.txt: ${ueBuildVerFound} != ${BE_CURRENT_BE_UE_VERSION}")
 	endif()
@@ -150,13 +153,6 @@ if (NOT "${UNREAL_ENGINE_ROOT}" STREQUAL "${REGISTERED_UE_ROOT}") # already chec
 	check_ue_build_ver("${UNREAL_ENGINE_ROOT}" ueBuildVerFound NO_MESSAGE)
 	if (BE_USE_OFFICIAL_UNREAL AND NOT ${ueBuildVerFound} STREQUAL ${BE_CURRENT_UE_VERSION_BASED_ON})
 		message(FATAL_ERROR "Version mismatch when checking the official Unreal set via UNREAL_ENGINE_ROOT or BE_UNREAL_ENGINE_DIR (${UNREAL_ENGINE_ROOT}/Engine/Build/InstalledBuild.txt): ${ueBuildVerFound} != ${BE_CURRENT_UE_VERSION_BASED_ON}")
-	endif()
-	if (NOT BE_USE_OFFICIAL_UNREAL AND NOT BE_CURRENT_BE_UE_VERSION)
-		set(BE_CURRENT_BE_UE_VERSION ${ueBuildVerFound})
-		set(BE_UNREAL_VERSION_USED ${BE_CURRENT_BE_UE_VERSION})
-		set(BE_UNREAL_ROOT_REG_VALUE "{${BE_UNREAL_VERSION_USED}}")
-		# set(REGISTERED_UE_ROOT ... <= doesn't feel right as it is _not_ in the registry. tinyxml2 vcpkg-overlay used to use it by I changed this, normally nothing else doess
-		message("UE version hash BE_UNREAL_VERSION_USED (=BE_CURRENT_BE_UE_VERSION) set to ${BE_CURRENT_BE_UE_VERSION} read from InstalledBuild.txt")
 	endif()
 endif()
 

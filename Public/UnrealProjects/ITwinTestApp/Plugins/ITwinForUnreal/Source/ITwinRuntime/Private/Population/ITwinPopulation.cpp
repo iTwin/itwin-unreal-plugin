@@ -407,40 +407,29 @@ AITwinPopulation* AITwinPopulation::CreatePopulation(const UObject* WorldContext
 	return Population;
 }
 
-/*static*/ void AITwinPopulation::EnableCollisions(UWorld* InWorld,
-	std::optional<bool> EnableForObjectsOpt,
-	std::optional<bool> EnableForClippingOpt)
+/*static*/ void AITwinPopulation::EnableCollisions(UWorld* InWorld, bool bEnable, bool bEnableForClipping)
 {
-	// If both options are not set, this is a no-op...
-	if (!ensureMsgf(EnableForObjectsOpt || EnableForClippingOpt,
-		TEXT("At least one of EnableForObjectsOpt or EnableForClippingOpt must be provided.")))
-	{
-		return;
-	}
-
 	if (!InWorld)
 	{
 		BE_LOGE("AITwinPopulation", "EnableCollisions: InWorld is null");
 		return;
 	}
 	// Distinguish between cutout (clipping primitives) and other populations.
-	ECollisionEnabled::Type const CollisionType_Standard = EnableForObjectsOpt.value_or(false)
+	ECollisionEnabled::Type const CollisionType_Standard = bEnable
 		? ECollisionEnabled::QueryOnly
 		: ECollisionEnabled::NoCollision;
-	ECollisionEnabled::Type const CollisionType_Clipping = EnableForClippingOpt.value_or(false)
+	ECollisionEnabled::Type const CollisionType_Clipping = bEnableForClipping
 		? ECollisionEnabled::QueryOnly
 		: ECollisionEnabled::NoCollision;
 	for (TActorIterator<AITwinPopulation> It(InWorld); It; ++It)
 	{
 		if (It->IsClippingPrimitive())
 		{
-			if (EnableForClippingOpt)
-				It->SetCollisionEnabled(CollisionType_Clipping);
+			It->SetCollisionEnabled(CollisionType_Clipping);
 		}
 		else
 		{
-			if (EnableForObjectsOpt)
-				It->SetCollisionEnabled(CollisionType_Standard);
+			It->SetCollisionEnabled(CollisionType_Standard);
 		}
 	}
 }
@@ -810,7 +799,6 @@ void AITwinPopulation::SetSelectedInstanceIndex(int32 InstanceIndex)
 		return;
 	if (HasSelectedInstance())
 	{
-		// The previously selected instance is no longer selected.
 		SetInstanceSelectedUEOnly(this->SelectedInstanceIndex, false);
 		this->SelectedInstanceIndex = INDEX_NONE;
 	}
@@ -818,38 +806,6 @@ void AITwinPopulation::SetSelectedInstanceIndex(int32 InstanceIndex)
 		&& ensure(SetInstanceSelectedUEOnly(InstanceIndex, true)))
 	{
 		this->SelectedInstanceIndex = InstanceIndex;
-	}
-}
-
-void AITwinPopulation::SetHoveredInstanceIndex(int32 InstanceIndex)
-{
-	// For now, we only handle one hovered instance at a given time.
-	if (this->HoveredInstanceIndex == InstanceIndex)
-		return;
-	if (HasHoveredInstance())
-	{
-		// The previously hovered instance is no longer hovered (but could still be selected).
-		SetInstanceSelectionFloatValue(this->HoveredInstanceIndex,
-			this->SelectedInstanceIndex == this->HoveredInstanceIndex ? 1.0f : 0.0f);
-		this->HoveredInstanceIndex = INDEX_NONE;
-	}
-	if (InstanceIndex != INDEX_NONE
-		&& ensure(SetInstanceSelectionFloatValue(InstanceIndex,
-			this->SelectedInstanceIndex == InstanceIndex ? 1.0f : 0.5f)))
-	{
-		this->HoveredInstanceIndex = InstanceIndex;
-	}
-}
-
-void AITwinPopulation::ResetSelectionAndHovering()
-{
-	if (HasSelectedInstance())
-	{
-		SetSelectedInstanceIndex(INDEX_NONE);
-	}
-	if (HasHoveredInstance())
-	{
-		SetHoveredInstanceIndex(INDEX_NONE);
 	}
 }
 
@@ -1120,11 +1076,11 @@ void AITwinPopulation::RemoveInstance(int32 instIndex)
 		ClippingActor->BeforeRemoveClippingInstances(objectType, { instIndex });
 	}
 
-	// Clear selection/hover if any instance is removed (even if the removed instance is not selected, as the
+	// Clear selection if any instance is removed (even if the removed instance is not selected, as the
 	// removal might modify indices...)
-	if (instIndex >= 0)
+	if (HasSelectedInstance() && instIndex >= 0)
 	{
-		ResetSelectionAndHovering();
+		SetSelectedInstanceIndex(INDEX_NONE);
 	}
 
 	bool bValidIndex = false;
@@ -1183,8 +1139,11 @@ void AITwinPopulation::RemoveInstances(TArray<int32>& InstanceIndices)
 		ClippingActor->BeforeRemoveClippingInstances(objectType, InstanceIndices);
 	}
 
-	// Clear selection/hover if any instance is removed.
-	ResetSelectionAndHovering();
+	// Clear selection if any instance is removed.
+	if (HasSelectedInstance())
+	{
+		SetSelectedInstanceIndex(INDEX_NONE);
+	}
 
 	std::optional<bool> UseRemoveAtSwapOpt;
 	for (auto& FoliageComp : FoliageComponents)

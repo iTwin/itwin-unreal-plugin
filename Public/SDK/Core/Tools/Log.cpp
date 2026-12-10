@@ -204,7 +204,6 @@ namespace AdvViz::SDK::Tools
 		CreateLogChannel("http", level);
 		CreateLogChannel("json", level);
 		CreateLogChannel("keyframeAnim", level);
-		CreateLogChannel("Tracing", level);
 		CreateLogChannel("Viewpoints", level);
 	}
 }

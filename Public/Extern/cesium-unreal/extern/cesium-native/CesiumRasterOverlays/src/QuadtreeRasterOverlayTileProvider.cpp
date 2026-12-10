@@ -453,9 +453,7 @@ QuadtreeRasterOverlayTileProvider::loadTileImage(
       .all(std::move(tiles))
       .thenInWorkerThread(
           [projection = this->getProjection(),
-           rectangle = overlayTile.getRectangle(),
-           maximumTextureSize =
-               this->getOwner().getOptions().maximumTextureSize](
+           rectangle = overlayTile.getRectangle()](
               std::vector<ResultPointer<LoadedQuadtreeImage>>&& images) {
             // This set of images is only "useful" if at least one actually has
             // image data, and that image data is _not_ from an ancestor. We can
@@ -492,8 +490,7 @@ QuadtreeRasterOverlayTileProvider::loadTileImage(
             return QuadtreeRasterOverlayTileProvider::combineImages(
                 rectangle,
                 projection,
-                std::move(images),
-                maximumTextureSize);
+                std::move(images));
           });
 }
 
@@ -604,24 +601,17 @@ QuadtreeRasterOverlayTileProvider::measureCombinedImage(
   }
 
   // Compute the pixel dimensions needed for the combined image.
-  double combinedWidthPixels = Math::roundUp(
+  const int32_t combinedWidthPixels = static_cast<int32_t>(Math::roundUp(
       combinedRectangle->computeWidth() / projectedWidthPerPixel,
-      pixelTolerance);
-  double combinedHeightPixels = Math::roundUp(
+      pixelTolerance));
+  const int32_t combinedHeightPixels = static_cast<int32_t>(Math::roundUp(
       combinedRectangle->computeHeight() / projectedHeightPerPixel,
-      pixelTolerance);
-
-  // Width and height resolutions come from different images, so may not fit.
-  constexpr double maxPixels = double(std::numeric_limits<int32_t>::max());
-  if (!(combinedWidthPixels >= 0.0 && combinedWidthPixels <= maxPixels) ||
-      !(combinedHeightPixels >= 0.0 && combinedHeightPixels <= maxPixels)) {
-    return CombinedImageMeasurements{targetRectangle, 0, 0, 0, 0};
-  }
+      pixelTolerance));
 
   return CombinedImageMeasurements{
       *combinedRectangle,
-      int32_t(combinedWidthPixels),
-      int32_t(combinedHeightPixels),
+      combinedWidthPixels,
+      combinedHeightPixels,
       channels,
       bytesPerChannel};
 }
@@ -630,8 +620,7 @@ QuadtreeRasterOverlayTileProvider::measureCombinedImage(
 QuadtreeRasterOverlayTileProvider::combineImages(
     const Rectangle& targetRectangle,
     const Projection& /* projection */,
-    std::vector<ResultPointer<LoadedQuadtreeImage>>&& images,
-    int32_t maximumTextureSize) {
+    std::vector<ResultPointer<LoadedQuadtreeImage>>&& images) {
   ErrorList errors;
   for (ResultPointer<LoadedQuadtreeImage>& image : images) {
     if (image.pValue && image.pValue->pLoaded) {
@@ -645,12 +634,10 @@ QuadtreeRasterOverlayTileProvider::combineImages(
           targetRectangle,
           images);
 
-  // Loaded images can be larger than the tile size used to pick tiles.
-  int32_t widthPixels = glm::min(measurements.widthPixels, maximumTextureSize);
-  int32_t heightPixels =
-      glm::min(measurements.heightPixels, maximumTextureSize);
-  if (widthPixels <= 0 || heightPixels <= 0 || measurements.channels <= 0 ||
-      measurements.bytesPerChannel <= 0) {
+  const int32_t targetImageBytes =
+      measurements.widthPixels * measurements.heightPixels *
+      measurements.channels * measurements.bytesPerChannel;
+  if (targetImageBytes <= 0) {
     // Target image has no pixels, so our work here is done.
     return LoadedRasterOverlayImage{
         nullptr,
@@ -661,27 +648,6 @@ QuadtreeRasterOverlayTileProvider::combineImages(
     };
   }
 
-  // Divide so that no product is computed before it's known to fit.
-  constexpr size_t maxBytes = std::numeric_limits<size_t>::max();
-  size_t width = size_t(widthPixels);
-  size_t height = size_t(heightPixels);
-  size_t channels = size_t(measurements.channels);
-  size_t bytesPerChannel = size_t(measurements.bytesPerChannel);
-  if (bytesPerChannel > maxBytes / channels ||
-      channels * bytesPerChannel > maxBytes / height ||
-      height * channels * bytesPerChannel > maxBytes / width) {
-    errors.emplaceError(
-        "Combined raster overlay image is too large to allocate.");
-    return LoadedRasterOverlayImage{
-        nullptr,
-        targetRectangle,
-        {},
-        std::move(errors),
-        true};
-  }
-
-  size_t targetImageBytes = width * height * channels * bytesPerChannel;
-
   LoadedRasterOverlayImage result;
   result.rectangle = measurements.rectangle;
   result.moreDetailAvailable = false;
@@ -690,9 +656,10 @@ QuadtreeRasterOverlayTileProvider::combineImages(
   ImageAsset& target = result.pImage.emplace();
   target.bytesPerChannel = measurements.bytesPerChannel;
   target.channels = measurements.channels;
-  target.width = widthPixels;
-  target.height = heightPixels;
-  target.pixelData.resize(targetImageBytes);
+  target.width = measurements.widthPixels;
+  target.height = measurements.heightPixels;
+  target.pixelData.resize(size_t(
+      target.width * target.height * target.channels * target.bytesPerChannel));
 
   for (const auto& image : images) {
     if (!image.pValue) {

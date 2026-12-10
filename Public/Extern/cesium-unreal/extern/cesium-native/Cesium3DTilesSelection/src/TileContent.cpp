@@ -17,12 +17,11 @@ namespace Cesium3DTilesSelection {
 TileRenderContent::TileRenderContent(CesiumGltf::Model&& model)
     : _model{std::move(model)},
       _pRenderResources{nullptr},
-      _rasterOverlayDetails{},
       _modifierState{GltfModifierState::Idle},
       _modifiedModel{},
       _pModifiedRenderResources(nullptr),
-      _modifiedRasterOverlayDetails{},
-      _activeUpsamplingTaskCount(0),
+      _activeUpSamplingTaskCount(0),
+      _rasterOverlayDetails{},
       _credits{},
       _lodTransitionFadePercentage{0.0f} {}
 
@@ -58,11 +57,8 @@ TileRenderContent::getModifiedModel() const noexcept {
 
 void TileRenderContent::setModifiedModelAndRenderResources(
     CesiumGltf::Model&& modifiedModel,
-    void* pModifiedRenderResources,
-    std::optional<CesiumRasterOverlays::RasterOverlayDetails>&&
-        rasterOverlayDetails) noexcept {
+    void* pModifiedRenderResources) noexcept {
   this->_modifiedModel = std::move(modifiedModel);
-  this->_modifiedRasterOverlayDetails = std::move(rasterOverlayDetails);
   this->_pModifiedRenderResources = pModifiedRenderResources;
 }
 
@@ -72,13 +68,12 @@ void* TileRenderContent::getModifiedRenderResources() const noexcept {
 
 void TileRenderContent::resetModifiedModelAndRenderResources() noexcept {
   this->_pModifiedRenderResources = nullptr;
-  this->_modifiedRasterOverlayDetails.reset();
   this->_modifiedModel.reset();
 }
 
 void TileRenderContent::replaceWithModifiedModel() noexcept {
   CESIUM_ASSERT(this->_modifiedModel);
-  CESIUM_ASSERT(!this->isBeingUpsampled());
+  CESIUM_ASSERT(!this->isBeingUpSampled());
   if (this->_modifiedModel) {
     this->_model = std::move(*this->_modifiedModel);
     // reset after move because this is tested for nullopt in
@@ -86,25 +81,20 @@ void TileRenderContent::replaceWithModifiedModel() noexcept {
     this->_modifiedModel.reset();
     this->_pRenderResources = this->_pModifiedRenderResources;
     this->_pModifiedRenderResources = nullptr;
-    if (this->_modifiedRasterOverlayDetails) {
-      this->_rasterOverlayDetails =
-          std::move(*this->_modifiedRasterOverlayDetails);
-      this->_modifiedRasterOverlayDetails.reset();
-    }
   }
 }
 
-bool TileRenderContent::isBeingUpsampled() const noexcept {
-  return this->_activeUpsamplingTaskCount > 0;
+bool TileRenderContent::isBeingUpSampled() const noexcept {
+  return this->_activeUpSamplingTaskCount > 0;
 }
 
-void TileRenderContent::incrementUpsamplingTaskCount() const noexcept {
-  this->_activeUpsamplingTaskCount++;
+void TileRenderContent::incrementUpSamplingTaskCount() const noexcept {
+  this->_activeUpSamplingTaskCount++;
 }
 
-void TileRenderContent::decrementUpsamplingTaskCount() const noexcept {
-  CESIUM_ASSERT(this->_activeUpsamplingTaskCount > 0);
-  this->_activeUpsamplingTaskCount--;
+void TileRenderContent::decrementUpSamplingTaskCount() const noexcept {
+  CESIUM_ASSERT(this->_activeUpSamplingTaskCount > 0);
+  this->_activeUpSamplingTaskCount--;
 }
 
 const RasterOverlayDetails&

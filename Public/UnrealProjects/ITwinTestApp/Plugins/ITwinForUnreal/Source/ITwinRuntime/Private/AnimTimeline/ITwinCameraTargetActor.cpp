@@ -371,14 +371,3 @@ void AITwinCameraTargetActor::RefreshFromInstance()
 {
 	UpdateTransformFromInstance();
 }
-
-bool AITwinCameraTargetActor::GetInstanceTarget(AITwinPopulation*& OutPopulation, int32& OutInstanceIndex) const
-{
-	if (!IsInstanceTarget())
-		return false;
-	if (!IsTargetValid())
-		return false;
-	OutPopulation = Population.Get();
-	OutInstanceIndex = CachedInstanceIndex;
-	return true;
-}

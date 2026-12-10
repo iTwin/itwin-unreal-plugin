@@ -1,17 +1,26 @@
 #include "TilesetJsonLoader.h"
 
-#include "ExternalContentInitializer.h"
 #include "ImplicitOctreeLoader.h"
 #include "ImplicitQuadtreeLoader.h"
 #include "logTileLoadResult.h"
 
-#include <Cesium3DTiles/BoundingVolume.h>
-#include <Cesium3DTiles/FileFormat.h>
-#include <Cesium3DTiles/TileRefine.h>
+#include <Cesium3DTiles/Extension3dTilesBoundingVolumeCylinder.h>
+#include <Cesium3DTiles/Extension3dTilesBoundingVolumeS2.h>
+#include <Cesium3DTiles/ExtensionContent3dTilesContentVoxels.h>
+#include <Cesium3DTiles/ExtensionMetadataEntityMaxarContentGeoJson.h>
+#include <Cesium3DTilesContent/GltfConverterResult.h>
+#include <Cesium3DTilesContent/GltfConverters.h>
+#include <Cesium3DTilesReader/BoundingVolumeReader.h>
+#include <Cesium3DTilesReader/ContentReader.h>
+#include <Cesium3DTilesReader/ExtensionContent3dTilesContentVoxelsReader.h>
+#include <Cesium3DTilesReader/ExtensionSchemaMaxarContentGeoJsonReader.h>
+#include <Cesium3DTilesReader/TilesetReader.h>
+#include <Cesium3DTilesSelection/BoundingVolume.h>
 #include <Cesium3DTilesSelection/Tile.h>
 #include <Cesium3DTilesSelection/TileContent.h>
 #include <Cesium3DTilesSelection/TileID.h>
 #include <Cesium3DTilesSelection/TileLoadResult.h>
+#include <Cesium3DTilesSelection/TileRefine.h>
 #include <Cesium3DTilesSelection/TilesetContentLoader.h>
 #include <Cesium3DTilesSelection/TilesetContentLoaderResult.h>
 #include <Cesium3DTilesSelection/TilesetContentOptions.h>
@@ -23,19 +32,15 @@
 #include <CesiumAsync/IAssetRequest.h>
 #include <CesiumAsync/IAssetResponse.h>
 #include <CesiumGeometry/Axis.h>
+#include <CesiumGeometry/BoundingSphere.h>
+#include <CesiumGeometry/OrientedBoundingBox.h>
+#include <CesiumGeospatial/BoundingRegion.h>
 #include <CesiumGeospatial/Ellipsoid.h>
+#include <CesiumGeospatial/S2CellBoundingVolume.h>
+#include <CesiumGeospatial/S2CellID.h>
 #include <CesiumGltf/Schema.h>
-#include <CesiumGltfConverters/GltfConverterResult.h>
-#include <CesiumGltfConverters/GltfConverters.h>
 #include <CesiumGltfReader/GltfReader.h>
 #include <CesiumJsonReader/JsonReader.h>
-#include <CesiumTilesetJson/ExtensionContent3dTilesContentVoxels.h>
-#include <CesiumTilesetJson/ExtensionMetadataEntityMaxarContentGeoJson.h>
-#include <CesiumTilesetJsonReader/BoundingVolumeReader.h>
-#include <CesiumTilesetJsonReader/ContentReader.h>
-#include <CesiumTilesetJsonReader/ExtensionContent3dTilesContentVoxelsReader.h>
-#include <CesiumTilesetJsonReader/ExtensionSchemaMaxarContentGeoJsonReader.h>
-#include <CesiumTilesetJsonReader/TilesetReader.h>
 #include <CesiumUtility/Assert.h>
 #include <CesiumUtility/ErrorList.h>
 #include <CesiumUtility/IntrusivePointer.h>
@@ -48,6 +53,7 @@
 #include <fmt/format.h>
 #include <glm/common.hpp>
 #include <glm/ext/matrix_double4x4.hpp>
+#include <glm/ext/quaternion_double.hpp>
 #include <glm/ext/vector_double3.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtx/quaternion.hpp>
@@ -71,13 +77,41 @@
 #include <vector>
 
 using namespace Cesium3DTiles;
-using namespace CesiumGltfConverters;
-using namespace CesiumTilesetJson;
-using namespace CesiumTilesetJsonReader;
+using namespace Cesium3DTilesReader;
+using namespace Cesium3DTilesContent;
 using namespace CesiumUtility;
 
 namespace Cesium3DTilesSelection {
 namespace {
+struct ExternalContentInitializer {
+  // Have to use shared_ptr here to make this functor copyable. Otherwise,
+  // std::function won't work with move-only type as it's a type-erasured
+  // container. Unfortunately, std::move_only_function is scheduled for C++23.
+  std::shared_ptr<TilesetContentLoaderResult<TilesetJsonLoader>>
+      pExternalTilesetLoaders;
+  TilesetJsonLoader* tilesetJsonLoader;
+  TileExternalContent externalContent;
+
+  void operator()(Tile& tile) {
+    TileExternalContent* pExternalContent =
+        tile.getContent().getExternalContent();
+    if (pExternalContent) {
+      *pExternalContent = std::move(externalContent);
+      std::unique_ptr<Tile>& pExternalRoot = pExternalTilesetLoaders->pRootTile;
+      if (pExternalRoot) {
+        // propagate all the external tiles to be the children of this tile
+        std::vector<Tile> children;
+        children.emplace_back(std::move(*pExternalRoot));
+        tile.createChildTiles(std::move(children));
+
+        // save the loader of the external tileset in this loader
+        tilesetJsonLoader->addChildLoader(
+            std::move(pExternalTilesetLoaders->pLoader));
+      }
+    }
+  }
+};
+
 /**
  * @brief Obtains the up-axis that should be used for glTF content of the
  * tileset.
@@ -133,7 +167,7 @@ CesiumGeometry::Axis obtainGltfUpAxis(
   return CesiumGeometry::Axis::Y;
 }
 
-std::optional<Cesium3DTiles::BoundingVolume> getBoundingVolumeProperty(
+std::optional<BoundingVolume> getBoundingVolumeProperty(
     const rapidjson::Value& tileJson,
     const std::string& key,
     const CesiumGeospatial::Ellipsoid& ellipsoid) {
@@ -142,18 +176,84 @@ std::optional<Cesium3DTiles::BoundingVolume> getBoundingVolumeProperty(
     return std::nullopt;
   }
 
-  CesiumTilesetJsonReader::BoundingVolumeReader reader;
-  CesiumJsonReader::ReadJsonResult<CesiumTilesetJson::BoundingVolume>
+  Cesium3DTilesReader::BoundingVolumeReader reader;
+  CesiumJsonReader::ReadJsonResult<Cesium3DTiles::BoundingVolume>
       boundingVolumeResult = reader.readFromJson(bvIt->value);
 
   if (!boundingVolumeResult.value) {
     return std::nullopt;
   }
 
-  const CesiumTilesetJson::BoundingVolume& result = *boundingVolumeResult.value;
-  CesiumUtility::Result<Cesium3DTiles::BoundingVolume> parsedBoundingVolume =
-      Cesium3DTiles::getBoundingVolume(result, ellipsoid);
-  return parsedBoundingVolume.value;
+  const Cesium3DTiles::BoundingVolume& result = *boundingVolumeResult.value;
+
+  if (result.extensions.size() > 0) {
+    const Cesium3DTiles::Extension3dTilesBoundingVolumeS2* pS2 =
+        result.getExtension<Cesium3DTiles::Extension3dTilesBoundingVolumeS2>();
+    if (pS2) {
+      return CesiumGeospatial::S2CellBoundingVolume(
+          CesiumGeospatial::S2CellID::fromToken(pS2->token),
+          pS2->minimumHeight,
+          pS2->maximumHeight,
+          ellipsoid);
+    }
+
+    const Cesium3DTiles::Extension3dTilesBoundingVolumeCylinder* pCylinder =
+        result.getExtension<
+            Cesium3DTiles::Extension3dTilesBoundingVolumeCylinder>();
+    if (pCylinder) {
+      const std::vector<double>& translation = pCylinder->translation;
+      const std::vector<double>& rotation = pCylinder->rotation;
+
+      if (translation.size() < 3 || rotation.size() < 3) {
+        return std::nullopt;
+      }
+
+      return CesiumGeometry::BoundingCylinderRegion(
+          glm::dvec3(translation[0], translation[1], translation[2]),
+          glm::dquat(rotation[3], rotation[0], rotation[1], rotation[2]),
+          pCylinder->height,
+          glm::dvec2(pCylinder->minRadius, pCylinder->maxRadius),
+          glm::dvec2(pCylinder->minAngle, pCylinder->maxAngle));
+    }
+  }
+
+  if (result.box.size() >= 12) {
+    const std::vector<double>& box = result.box;
+    return CesiumGeometry::OrientedBoundingBox(
+        glm::dvec3(box[0], box[1], box[2]),
+        glm::dmat3(
+            box[3],
+            box[4],
+            box[5],
+            box[6],
+            box[7],
+            box[8],
+            box[9],
+            box[10],
+            box[11]));
+  }
+
+  if (result.region.size() >= 6) {
+    const std::vector<double>& region = result.region;
+    return CesiumGeospatial::BoundingRegion(
+        CesiumGeospatial::GlobeRectangle(
+            region[0],
+            region[1],
+            region[2],
+            region[3]),
+        region[4],
+        region[5],
+        ellipsoid);
+  }
+
+  if (result.sphere.size() >= 4) {
+    const std::vector<double>& sphere = result.sphere;
+    return CesiumGeometry::BoundingSphere(
+        glm::dvec3(sphere[0], sphere[1], sphere[2]),
+        sphere[3]);
+  }
+
+  return std::nullopt;
 }
 
 using JsonFetcherResult = Result<rapidjson::Document>;
@@ -210,23 +310,64 @@ void createImplicitQuadtreeLoader(
     uint32_t availableLevels,
     Tile& implicitTile,
     TilesetJsonLoader& currentLoader) {
-  std::optional<ImplicitQuadtreeBoundingVolume> quadtreeBoundingVolume =
-      getAsImplicitQuadtreeBoundingVolume(implicitTile.getBoundingVolume());
-  if (!quadtreeBoundingVolume) {
+  // Quadtree does not support bounding sphere subdivision
+  const BoundingVolume& boundingVolume = implicitTile.getBoundingVolume();
+  if (std::holds_alternative<CesiumGeometry::BoundingSphere>(boundingVolume)) {
     return;
   }
 
-  auto pLoader = std::make_unique<ImplicitQuadtreeLoader>(
-      currentLoader.getBaseUrl(),
-      contentUriTemplate,
-      subtreeUriTemplate,
-      subtreeLevels,
-      availableLevels,
-      *quadtreeBoundingVolume,
-      currentLoader.getUpAxis());
+  const CesiumGeospatial::BoundingRegion* pRegion =
+      std::get_if<CesiumGeospatial::BoundingRegion>(&boundingVolume);
+  const CesiumGeometry::OrientedBoundingBox* pBox =
+      std::get_if<CesiumGeometry::OrientedBoundingBox>(&boundingVolume);
+  const CesiumGeospatial::S2CellBoundingVolume* pS2Cell =
+      std::get_if<CesiumGeospatial::S2CellBoundingVolume>(&boundingVolume);
+  const CesiumGeometry::BoundingCylinderRegion* pCylinder =
+      std::get_if<CesiumGeometry::BoundingCylinderRegion>(&boundingVolume);
 
-  TilesetContentLoader* pImplicitLoader = pLoader.get();
-  currentLoader.addChildLoader(std::move(pLoader));
+  // the implicit loader will be the child loader of this tileset json loader
+  TilesetContentLoader* pImplicitLoader = nullptr;
+  if (pRegion) {
+    auto pLoader = std::make_unique<ImplicitQuadtreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pRegion);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  } else if (pBox) {
+    auto pLoader = std::make_unique<ImplicitQuadtreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pBox);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  } else if (pS2Cell) {
+    auto pLoader = std::make_unique<ImplicitQuadtreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pS2Cell);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  } else if (pCylinder) {
+    auto pLoader = std::make_unique<ImplicitQuadtreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pCylinder);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  }
 
   // create an implicit root to associate with the above implicit loader
   std::vector<Tile> implicitRootTile;
@@ -246,23 +387,56 @@ void createImplicitOctreeLoader(
     uint32_t availableLevels,
     Tile& implicitTile,
     TilesetJsonLoader& currentLoader) {
-  std::optional<ImplicitOctreeBoundingVolume> octreeBoundingVolume =
-      getAsImplicitOctreeBoundingVolume(implicitTile.getBoundingVolume());
-  if (!octreeBoundingVolume) {
+  const BoundingVolume& boundingVolume = implicitTile.getBoundingVolume();
+  if (std::holds_alternative<CesiumGeometry::BoundingSphere>(boundingVolume)) {
     return;
   }
 
-  auto pLoader = std::make_unique<ImplicitOctreeLoader>(
-      currentLoader.getBaseUrl(),
-      contentUriTemplate,
-      subtreeUriTemplate,
-      subtreeLevels,
-      availableLevels,
-      *octreeBoundingVolume,
-      currentLoader.getUpAxis());
+  if (std::holds_alternative<CesiumGeospatial::S2CellBoundingVolume>(
+          boundingVolume)) {
+    return;
+  }
 
-  TilesetContentLoader* pImplicitLoader = pLoader.get();
-  currentLoader.addChildLoader(std::move(pLoader));
+  const CesiumGeospatial::BoundingRegion* pRegion =
+      std::get_if<CesiumGeospatial::BoundingRegion>(&boundingVolume);
+  const CesiumGeometry::OrientedBoundingBox* pBox =
+      std::get_if<CesiumGeometry::OrientedBoundingBox>(&boundingVolume);
+  const CesiumGeometry::BoundingCylinderRegion* pCylinder =
+      std::get_if<CesiumGeometry::BoundingCylinderRegion>(&boundingVolume);
+
+  // the implicit loader will be the child loader of this tileset json loader
+  TilesetContentLoader* pImplicitLoader = nullptr;
+  if (pRegion) {
+    auto pLoader = std::make_unique<ImplicitOctreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pRegion);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  } else if (pBox) {
+    auto pLoader = std::make_unique<ImplicitOctreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pBox);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  } else if (pCylinder) {
+    auto pLoader = std::make_unique<ImplicitOctreeLoader>(
+        currentLoader.getBaseUrl(),
+        contentUriTemplate,
+        subtreeUriTemplate,
+        subtreeLevels,
+        availableLevels,
+        *pCylinder);
+    pImplicitLoader = pLoader.get();
+    currentLoader.addChildLoader(std::move(pLoader));
+  }
 
   // create an implicit root to associate with the above implicit loader
   std::vector<Tile> implicitRootTile;
@@ -346,7 +520,7 @@ std::optional<Tile> parseTileJsonRecursively(
     const std::shared_ptr<spdlog::logger>& pLogger,
     const rapidjson::Value& tileJson,
     const glm::dmat4& parentTransform,
-    Cesium3DTiles::TileRefine parentRefine,
+    TileRefine parentRefine,
     double parentGeometricError,
     TilesetJsonLoader& currentLoader,
     const CesiumGeospatial::Ellipsoid& ellipsoid) {
@@ -361,24 +535,22 @@ std::optional<Tile> parseTileJsonRecursively(
       parentTransform * transform.value_or(glm::dmat4x4(1.0));
 
   // parse bounding volume
-  std::optional<Cesium3DTiles::BoundingVolume> boundingVolume =
+  std::optional<BoundingVolume> boundingVolume =
       getBoundingVolumeProperty(tileJson, "boundingVolume", ellipsoid);
   if (!boundingVolume) {
     SPDLOG_LOGGER_ERROR(pLogger, "Tile did not contain a boundingVolume");
     return std::nullopt;
   }
 
-  auto tileBoundingVolume = Cesium3DTiles::transformBoundingVolume(
-      tileTransform,
-      boundingVolume.value());
+  auto tileBoundingVolume =
+      transformBoundingVolume(tileTransform, boundingVolume.value());
 
   // parse viewer request volume
-  std::optional<Cesium3DTiles::BoundingVolume> tileViewerRequestVolume =
+  std::optional<BoundingVolume> tileViewerRequestVolume =
       getBoundingVolumeProperty(tileJson, "viewerRequestVolume", ellipsoid);
   if (tileViewerRequestVolume) {
-    tileViewerRequestVolume = Cesium3DTiles::transformBoundingVolume(
-        tileTransform,
-        tileViewerRequestVolume.value());
+    tileViewerRequestVolume =
+        transformBoundingVolume(tileTransform, tileViewerRequestVolume.value());
   }
 
   // parse geometric error
@@ -401,25 +573,39 @@ std::optional<Tile> parseTileJsonRecursively(
   double tileGeometricError = geometricError.value() * maxScaleComponent;
 
   // parse refinement
-  Cesium3DTiles::TileRefine tileRefine = parentRefine;
+  TileRefine tileRefine = parentRefine;
   const auto refineIt = tileJson.FindMember("refine");
   if (refineIt != tileJson.MemberEnd() && refineIt->value.IsString()) {
-    CesiumUtility::Result<Cesium3DTiles::TileRefine> parsedResult =
-        Cesium3DTiles::getTileRefine(refineIt->value.GetString());
-    if (parsedResult.value) {
-      tileRefine = *parsedResult.value;
+    std::string refine = refineIt->value.GetString();
+    if (refine == "REPLACE") {
+      tileRefine = TileRefine::Replace;
+    } else if (refine == "ADD") {
+      tileRefine = TileRefine::Add;
     } else {
-      for (const std::string& error : parsedResult.errors.errors) {
-        SPDLOG_LOGGER_WARN(pLogger, error);
+      std::string refineUpper = refine;
+      std::transform(
+          refineUpper.begin(),
+          refineUpper.end(),
+          refineUpper.begin(),
+          [](unsigned char c) -> unsigned char {
+            return static_cast<unsigned char>(std::toupper(c));
+          });
+      if (refineUpper == "REPLACE" || refineUpper == "ADD") {
+        SPDLOG_LOGGER_WARN(
+            pLogger,
+            "Tile refine value '{}' should be uppercase: '{}'",
+            refine,
+            refineUpper);
+        tileRefine =
+            refineUpper == "REPLACE" ? TileRefine::Replace : TileRefine::Add;
+      } else {
+        SPDLOG_LOGGER_WARN(
+            pLogger,
+            "Tile contained an unknown refine value: {}",
+            refine);
       }
-      SPDLOG_LOGGER_WARN(
-          pLogger,
-          "Found errors while parsing tile's refine value. The parent value "
-          "will be used instead.");
     }
-    for (const std::string& error : parsedResult.errors.warnings) {
-      SPDLOG_LOGGER_WARN(pLogger, error);
-    }
+  } else {
   }
 
   // Parse content member to determine tile content Url.
@@ -442,10 +628,6 @@ std::optional<Tile> parseTileJsonRecursively(
   }
 
   const char* contentUri = maybeContent ? maybeContent->uri.c_str() : nullptr;
-  std::optional<int64_t> group;
-  if (maybeContent) {
-    group = maybeContent->group;
-  }
 
   // determine if tile has implicit tiling
   const rapidjson::Value* implicitTilingJson = nullptr;
@@ -470,7 +652,7 @@ std::optional<Tile> parseTileJsonRecursively(
 
   if (implicitTilingJson) {
     // Mark this tile as external.
-    auto pExternalContent = std::make_unique<TileExternalContent>(true);
+    auto pExternalContent = std::make_unique<TileExternalContent>();
 
     // Check for 3DTILES_content_voxels, which is currently only supported for
     // implicitly tiled tilesets.
@@ -488,9 +670,6 @@ std::optional<Tile> parseTileJsonRecursively(
     tile.setViewerRequestVolume(tileViewerRequestVolume);
     tile.setGeometricError(tileGeometricError);
     tile.setRefine(tileRefine);
-    if (group) {
-      tile.setGroup(*group);
-    }
 
     parseImplicitTileset(*implicitTilingJson, contentUri, tile, currentLoader);
 
@@ -498,14 +677,14 @@ std::optional<Tile> parseTileJsonRecursively(
   }
 
   // this is a regular tile, then parse the content bounding volume
-  std::optional<Cesium3DTiles::BoundingVolume> tileContentBoundingVolume;
+  std::optional<BoundingVolume> tileContentBoundingVolume;
   if (hasContentMember) {
     tileContentBoundingVolume = getBoundingVolumeProperty(
         contentIt->value,
         "boundingVolume",
         ellipsoid);
     if (tileContentBoundingVolume) {
-      tileContentBoundingVolume = Cesium3DTiles::transformBoundingVolume(
+      tileContentBoundingVolume = transformBoundingVolume(
           tileTransform,
           tileContentBoundingVolume.value());
     }
@@ -542,9 +721,6 @@ std::optional<Tile> parseTileJsonRecursively(
   tile.setGeometricError(tileGeometricError);
   tile.setRefine(tileRefine);
   tile.setContentBoundingVolume(tileContentBoundingVolume);
-  if (group) {
-    tile.setGroup(*group);
-  }
   tile.createChildTiles(std::move(childTiles));
 
   return tile;
@@ -556,7 +732,7 @@ TilesetContentLoaderResult<TilesetJsonLoader> parseTilesetJson(
     std::vector<CesiumAsync::IAssetAccessor::THeader>&& requestHeaders,
     const rapidjson::Document& tilesetJson,
     const glm::dmat4& parentTransform,
-    Cesium3DTiles::TileRefine parentRefine,
+    TileRefine parentRefine,
     const CesiumGeospatial::Ellipsoid& ellipsoid) {
   std::unique_ptr<Tile> pRootTile;
   auto gltfUpAxis = obtainGltfUpAxis(tilesetJson, pLogger);
@@ -598,7 +774,7 @@ void removeRootPropertyAndParseTilesetMetadata(
   // tree will take too long, and we don't need it.
   tilesetJson.RemoveMember("root");
 
-  CesiumTilesetJsonReader::TilesetReader tilesetReader;
+  Cesium3DTilesReader::TilesetReader tilesetReader;
   auto tilesetResult = tilesetReader.readFromJson(tilesetJson);
 
   if (!tilesetResult.errors.empty() || !tilesetResult.warnings.empty()) {
@@ -618,7 +794,7 @@ void removeRootPropertyAndParseTilesetMetadata(
   }
 
   if (tilesetResult.value) {
-    CesiumTilesetJson::Tileset& tileset = *tilesetResult.value;
+    Cesium3DTiles::Tileset& tileset = *tilesetResult.value;
     Cesium3DTilesSelection::TilesetMetadata& metadata =
         externalContent.metadata;
 
@@ -644,11 +820,11 @@ void removeRootPropertyAndParseTilesetMetadata(
 TileLoadResult parseExternalTilesetInWorkerThread(
     const glm::dmat4& tileTransform,
     CesiumGeometry::Axis upAxis,
-    Cesium3DTiles::TileRefine tileRefine,
+    TileRefine tileRefine,
     const std::shared_ptr<spdlog::logger>& pLogger,
     const std::shared_ptr<CesiumAsync::IAssetAccessor>& pAssetAccessor,
     std::shared_ptr<CesiumAsync::IAssetRequest>&& pCompletedRequest,
-    ExternalContentInitializer<TilesetJsonLoader>&& externalContentInitializer,
+    ExternalContentInitializer&& externalContentInitializer,
     const CesiumGeospatial::Ellipsoid& ellipsoid,
     rapidjson::Document&& tilesetJson) {
   const auto& tileUrl = pCompletedRequest->url();
@@ -706,11 +882,11 @@ TileLoadResult parseExternalTilesetInWorkerThread(
 TileLoadResult parseJsonContentInWorkerThread(
     const glm::dmat4& tileTransform,
     CesiumGeometry::Axis upAxis,
-    Cesium3DTiles::TileRefine tileRefine,
+    TileRefine tileRefine,
     const std::shared_ptr<spdlog::logger>& pLogger,
     const std::shared_ptr<CesiumAsync::IAssetAccessor>& pAssetAccessor,
     std::shared_ptr<CesiumAsync::IAssetRequest>&& pCompletedRequest,
-    ExternalContentInitializer<TilesetJsonLoader>&& externalContentInitializer,
+    ExternalContentInitializer&& externalContentInitializer,
     const CesiumGeospatial::Ellipsoid& ellipsoid,
     const IntrusivePointer<CesiumGltf::Schema>& pExternalSchema) {
   const CesiumAsync::IAssetResponse* pResponse = pCompletedRequest->response();
@@ -730,52 +906,52 @@ TileLoadResult parseJsonContentInWorkerThread(
         pAssetAccessor,
         std::move(pCompletedRequest));
   }
-
-  auto format = FileFormat::getBestFittingFormat(jsonContent);
-
-  if (format == FileFormat::Type::GeoJson) {
+  if (const auto typeIt = jsonContent.FindMember("type");
+      typeIt != jsonContent.MemberEnd()) {
     auto geoJson = CesiumVectorData::GeoJsonDocument::fromGeoJson(jsonContent);
-    if (!geoJson.value || geoJson.errors.hasErrors()) {
+    if (!geoJson.value.has_value() || geoJson.errors.hasErrors()) {
       SPDLOG_LOGGER_ERROR(pLogger, "Error parsing GeoJson document");
       return TileLoadResult::createFailedResult(
           pAssetAccessor,
           std::move(pCompletedRequest));
+    } else {
+      CesiumVectorData::ConverterResult converterResult =
+          CesiumVectorData::GltfConverter::convert(
+              *geoJson.value,
+              ellipsoid,
+              pExternalSchema);
+      if (converterResult.value.has_value() &&
+          !converterResult.errors.hasErrors()) {
+        return TileLoadResult{
+            std::move(*converterResult.value),
+            CesiumGeometry::Axis::Y,
+            std::nullopt,
+            std::nullopt,
+            std::nullopt,
+            pAssetAccessor,
+            std::move(pCompletedRequest),
+            {},
+            TileLoadResultState::Success,
+            ellipsoid};
+      } else {
+        SPDLOG_LOGGER_ERROR(pLogger, "Error converting GeoJson to glTF");
+        return TileLoadResult::createFailedResult(
+            pAssetAccessor,
+            std::move(pCompletedRequest));
+      }
     }
-
-    CesiumVectorData::ConverterResult converterResult =
-        CesiumVectorData::GltfConverter::convert(
-            *geoJson.value,
-            ellipsoid,
-            pExternalSchema);
-    if (converterResult.value && !converterResult.errors.hasErrors()) {
-      return TileLoadResult{
-          std::move(*converterResult.value),
-          CesiumGeometry::Axis::Y,
-          std::nullopt,
-          std::nullopt,
-          std::nullopt,
-          pAssetAccessor,
-          std::move(pCompletedRequest),
-          {},
-          TileLoadResultState::Success,
-          ellipsoid};
-    }
-    SPDLOG_LOGGER_ERROR(pLogger, "Error converting GeoJson to glTF");
-    return TileLoadResult::createFailedResult(
+  } else {
+    return parseExternalTilesetInWorkerThread(
+        tileTransform,
+        upAxis,
+        tileRefine,
+        pLogger,
         pAssetAccessor,
-        std::move(pCompletedRequest));
+        std::move(pCompletedRequest),
+        std::move(externalContentInitializer),
+        ellipsoid,
+        std::move(jsonContent));
   }
-
-  return parseExternalTilesetInWorkerThread(
-      tileTransform,
-      upAxis,
-      tileRefine,
-      pLogger,
-      pAssetAccessor,
-      std::move(pCompletedRequest),
-      std::move(externalContentInitializer),
-      ellipsoid,
-      std::move(jsonContent));
 }
 } // namespace
 
@@ -864,7 +1040,7 @@ TilesetJsonLoader::createLoader(
       {requestHeaders.begin(), requestHeaders.end()},
       tilesetJson,
       glm::dmat4(1.0),
-      Cesium3DTiles::TileRefine::Replace,
+      TileRefine::Replace,
       ellipsoid);
 
   if (!result.pRootTile) {
@@ -894,7 +1070,7 @@ TilesetJsonLoader::createLoader(
   auto pContent = std::make_unique<TileExternalContent>();
   if (maybeVoxelExtension) {
     pContent->extensions.emplace(
-        CesiumTilesetJson::ExtensionContent3dTilesContentVoxels::ExtensionName,
+        Cesium3DTiles::ExtensionContent3dTilesContentVoxels::ExtensionName,
         std::move(*maybeVoxelExtension));
   }
 
@@ -960,52 +1136,49 @@ TilesetJsonLoader::createLoader(
               return std::move(result);
             });
       })
-      .thenInWorkerThread(
-          [asyncSystem,
-           pAssetAccessor,
-           externalSchemaUrl,
-           requestHeaders = std::move(requestHeaderVector),
-           pLogger](
-              TilesetContentLoaderResult<TilesetJsonLoader>&& result) mutable {
-            if (!externalSchemaUrl.empty()) {
-              return getJson(
-                         asyncSystem,
-                         pAssetAccessor,
-                         externalSchemaUrl,
-                         std::move(requestHeaders))
-                  .thenInWorkerThread(
-                      [result = std::move(result),
-                       pLogger](JsonFetcherResult&& jsonResult) mutable {
-                        if (jsonResult.value) {
-                          CesiumTilesetJsonReader::
-                              ExtensionSchemaMaxarContentGeoJsonReader
-                                  maxarSchemaReader;
-                          auto schemaReadResult =
-                              maxarSchemaReader.readFromJson(*jsonResult.value);
-                          if (!schemaReadResult.value ||
-                              !schemaReadResult.errors.empty()) {
-                            SPDLOG_LOGGER_ERROR(
-                                pLogger,
-                                "Error reading GeoJSON schema");
-                          } else {
-                            CesiumVectorData::ConvertSchemaResult schemaResult =
-                                CesiumVectorData::GltfConverter::convertSchema(
-                                    *schemaReadResult.value);
-                            if (schemaResult.pValue) {
-                              result.pLoader->_pExternalSchema =
-                                  schemaResult.pValue;
-                            } else {
-                              SPDLOG_LOGGER_ERROR(
-                                  pLogger,
-                                  "Error converting GeoJSON schema");
-                            }
-                          }
-                        }
-                        return std::move(result);
-                      });
-            }
-            return asyncSystem.createResolvedFuture(std::move(result));
-          });
+      .thenInWorkerThread([asyncSystem,
+                           pAssetAccessor,
+                           externalSchemaUrl,
+                           requestHeaders = std::move(requestHeaderVector),
+                           pLogger](
+                              TilesetContentLoaderResult<TilesetJsonLoader>&&
+                                  result) mutable {
+        if (!externalSchemaUrl.empty()) {
+          return getJson(
+                     asyncSystem,
+                     pAssetAccessor,
+                     externalSchemaUrl,
+                     std::move(requestHeaders))
+              .thenInWorkerThread([result = std::move(result), pLogger](
+                                      JsonFetcherResult&& jsonResult) mutable {
+                if (jsonResult.value) {
+                  Cesium3DTilesReader::ExtensionSchemaMaxarContentGeoJsonReader
+                      maxarSchemaReader;
+                  auto schemaReadResult =
+                      maxarSchemaReader.readFromJson(*jsonResult.value);
+                  if (!schemaReadResult.value ||
+                      !schemaReadResult.errors.empty()) {
+                    SPDLOG_LOGGER_ERROR(
+                        pLogger,
+                        "Error reading GeoJSON schema");
+                  } else {
+                    CesiumVectorData::ConvertSchemaResult schemaResult =
+                        CesiumVectorData::GltfConverter::convertSchema(
+                            *schemaReadResult.value);
+                    if (schemaResult.pValue) {
+                      result.pLoader->_pExternalSchema = schemaResult.pValue;
+                    } else {
+                      SPDLOG_LOGGER_ERROR(
+                          pLogger,
+                          "Error converting GeoJSON schema");
+                    }
+                  }
+                }
+                return std::move(result);
+              });
+        }
+        return asyncSystem.createResolvedFuture(std::move(result));
+      });
 }
 
 CesiumAsync::Future<TileLoadResult>
@@ -1025,12 +1198,9 @@ TilesetJsonLoader::loadTileContent(const TileLoadInput& loadInput) {
   }
 
   const glm::dmat4& tileTransform = tile.getTransform();
-  Cesium3DTiles::TileRefine tileRefine = tile.getRefine();
+  TileRefine tileRefine = tile.getRefine();
 
-  ExternalContentInitializer<TilesetJsonLoader> externalContentInitializer{
-      nullptr,
-      this,
-      {}};
+  ExternalContentInitializer externalContentInitializer{nullptr, this, {}};
 
   const auto& ellipsoid = this->_ellipsoid;
   const auto& asyncSystem = loadInput.asyncSystem;
@@ -1133,7 +1303,7 @@ TilesetJsonLoader::loadTileContent(const TileLoadInput& loadInput) {
                        pCompletedRequest = std::move(pCompletedRequest)](
                           GltfConverterResult&& result) mutable {
                         logTileLoadResult(pLogger, tileUrl, result.errors);
-                        if (result.errors || !result.model) {
+                        if (result.errors) {
                           return TileLoadResult::createFailedResult(
                               pAssetAccessor,
                               std::move(pCompletedRequest));

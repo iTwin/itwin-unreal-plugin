@@ -1,8 +1,7 @@
 #pragma once
 
-#include <Cesium3DTiles/SubtreeAvailability.h>
+#include <Cesium3DTilesContent/SubtreeAvailability.h>
 #include <Cesium3DTilesSelection/TilesetContentLoader.h>
-#include <CesiumGeometry/Axis.h>
 #include <CesiumGeometry/BoundingCylinderRegion.h>
 #include <CesiumGeometry/OrientedBoundingBox.h>
 #include <CesiumGeometry/QuadtreeTileID.h>
@@ -22,10 +21,6 @@ using ImplicitQuadtreeBoundingVolume = std::variant<
     CesiumGeometry::OrientedBoundingBox,
     CesiumGeometry::BoundingCylinderRegion>;
 
-std::optional<ImplicitQuadtreeBoundingVolume>
-getAsImplicitQuadtreeBoundingVolume(
-    const Cesium3DTiles::BoundingVolume& boundingVolume);
-
 class ImplicitQuadtreeLoader : public TilesetContentLoader {
 public:
   template <typename ImplicitBoundingVolumeType>
@@ -35,15 +30,13 @@ public:
       const std::string& subtreeUrlTemplate,
       uint32_t subtreeLevels,
       uint32_t availableLevels,
-      ImplicitBoundingVolumeType&& volume,
-      CesiumGeometry::Axis upAxis)
+      ImplicitBoundingVolumeType&& volume)
       : _baseUrl{baseUrl},
         _contentUrlTemplate{contentUrlTemplate},
         _subtreeUrlTemplate{subtreeUrlTemplate},
         _subtreeLevels{subtreeLevels},
         _availableLevels{availableLevels},
         _boundingVolume{std::forward<ImplicitBoundingVolumeType>(volume)},
-        _upAxis{upAxis},
         _loadedSubtrees(static_cast<size_t>(std::ceil(
             static_cast<float>(availableLevels) /
             static_cast<float>(subtreeLevels)))) {}
@@ -64,7 +57,7 @@ public:
 
   void addSubtreeAvailability(
       const CesiumGeometry::QuadtreeTileID& subtreeID,
-      Cesium3DTiles::SubtreeAvailability&& subtreeAvailability);
+      Cesium3DTilesContent::SubtreeAvailability&& subtreeAvailability);
 
 private:
   std::string _baseUrl;
@@ -73,9 +66,8 @@ private:
   uint32_t _subtreeLevels;
   uint32_t _availableLevels;
   ImplicitQuadtreeBoundingVolume _boundingVolume;
-  CesiumGeometry::Axis _upAxis;
-
-  std::vector<std::unordered_map<uint64_t, Cesium3DTiles::SubtreeAvailability>>
+  std::vector<
+      std::unordered_map<uint64_t, Cesium3DTilesContent::SubtreeAvailability>>
       _loadedSubtrees;
 };
 } // namespace Cesium3DTilesSelection

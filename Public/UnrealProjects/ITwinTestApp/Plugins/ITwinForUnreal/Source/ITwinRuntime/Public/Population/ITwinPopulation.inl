@@ -67,7 +67,7 @@ inline bool AITwinPopulation::SetInstanceColorVariationUEOnly(int32 instanceInde
 	return bValidIndex;
 }
 
-inline bool AITwinPopulation::SetInstanceSelectionFloatValue(int32 InstanceIndex, float Value, bool bMarkRenderStateDirty /*= true*/)
+inline bool AITwinPopulation::SetInstanceSelectedUEOnly(int32 InstanceIndex, bool bSelected, bool bMarkRenderStateDirty /*= true*/)
 {
 	bool bValidIndex = false;
 	if (InstanceIndex >= 0)
@@ -80,19 +80,12 @@ inline bool AITwinPopulation::SetInstanceSelectionFloatValue(int32 InstanceIndex
 
 				BE_ASSERT(meshComp->NumCustomDataFloats == NUM_CUSTOM_FLOATS_PER_INSTANCE);
 				meshComp->SetCustomDataValue(InstanceIndex,
-					CUSTOM_FLOAT_SELECTION_INDEX, Value, bMarkRenderStateDirty);
+					CUSTOM_FLOAT_SELECTION_INDEX,
+					bSelected ? 1.0f : 0.0f, bMarkRenderStateDirty);
 				bValidIndex = true;
 			}
 		}
 	}
-	return bValidIndex;
-}
-
-inline bool AITwinPopulation::SetInstanceSelectedUEOnly(int32 InstanceIndex, bool bSelected, bool bMarkRenderStateDirty /*= true*/)
-{
-	bool const bValidIndex = SetInstanceSelectionFloatValue(InstanceIndex,
-		bSelected ? 1.0f : 0.0f, bMarkRenderStateDirty);
-
 	if (IsClippingPrimitive())
 	{
 		// AzDev#1967146: when a cutout cube/plane is selected, the other ones should be hidden.

@@ -498,7 +498,6 @@ protected:
 	virtual void ValidateInteractiveCreationImpl(bool bTriggeredFromITS) override;
 	virtual bool ShowOnlyTranslationZGizmoImpl() const override;
 	virtual bool Uses2DGizmoImpl() const override;
-	virtual FQuat GetGizmo2DAxesRotationImpl() const override;
 
 private:
 	void CleanupForWorldTeardown();

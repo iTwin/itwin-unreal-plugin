@@ -18,8 +18,7 @@ public class ITwinRuntime : ModuleRules
 
 	public ITwinRuntime(ReadOnlyTargetRules Target) : base(Target)
 	{
-        // See comment in Public/CMake/BuildConfiguration.xml.in
-        //bWarningsAsErrors = true;
+		bWarningsAsErrors = true;
 		new CommandLineArguments(System.Environment.GetCommandLineArgs()).ApplyTo(this);
 		Logger.LogInformation($"bBeUseUnity {GetType().Name} = {bBeUseUnity}");
 		bUseUnity = bBeUseUnity;

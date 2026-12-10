@@ -1,4 +1,0 @@
-{
-    "status": 201,
-    "body": "{\"group\":{\"id\":\"AMJliDLjx-VNj42_8Kfon6VOGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ\",\"displayName\":\"AdvViz Test\",\"shared\":true,\"_links\":{\"iTwin\":{\"href\":\"https://api.bentley.com/iTwins/5e15184e-6d3c-43fd-ad04-e28b4b39485e\"},\"project\":{\"href\":\"https://api.bentley.com/projects/5e15184e-6d3c-43fd-ad04-e28b4b39485e\"},\"creator\":{\"href\":\"https://api.bentley.com/accesscontrol/iTwins/5e15184e-6d3c-43fd-ad04-e28b4b39485e/members/fab7496a-f871-4381-b243-623d0f897e09\"},\"imodel\":{\"href\":\"https://api.bentley.com/imodels/b53cebea-451f-4433-942f-eabda9c11d21\"},\"savedViews\":{\"href\":\"https://api.bentley.com/savedviews?groupId=AMJliDLjx-VNj42_8Kfon6VOGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ\"}},\"readOnly\":false}}"
-}

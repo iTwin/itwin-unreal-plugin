@@ -2,9 +2,10 @@
 #include "MockTilesetContentManager.h"
 #include "SimplePrepareRendererResource.h"
 
-#include <Cesium3DTiles/TileRefine.h>
+#include <Cesium3DTilesContent/registerAllTileContentTypes.h>
 #include <Cesium3DTilesSelection/Tile.h>
 #include <Cesium3DTilesSelection/TileLoadResult.h>
+#include <Cesium3DTilesSelection/TileRefine.h>
 #include <Cesium3DTilesSelection/TilesetContentLoader.h>
 #include <Cesium3DTilesSelection/TilesetExternals.h>
 #include <Cesium3DTilesSelection/TilesetOptions.h>
@@ -16,7 +17,6 @@
 #include <CesiumGeospatial/Ellipsoid.h>
 #include <CesiumGeospatial/GeographicProjection.h>
 #include <CesiumGltf/Model.h>
-#include <CesiumGltfConverters/registerAllConverterTypes.h>
 #include <CesiumNativeTests/SimpleAssetAccessor.h>
 #include <CesiumNativeTests/SimpleAssetRequest.h>
 #include <CesiumNativeTests/SimpleAssetResponse.h>
@@ -47,9 +47,7 @@ using namespace CesiumUtility;
 using namespace CesiumNativeTests;
 
 namespace {
-auto testDataPath =
-    std::filesystem::path(Cesium3DTilesSelection_TEST_DATA_DIR) /
-    "quantized-mesh";
+std::filesystem::path testDataPath = Cesium3DTilesSelection_TEST_DATA_DIR;
 
 std::shared_ptr<SimpleAssetRequest>
 createMockAssetRequest(const std::filesystem::path& requestContentPath) {
@@ -105,7 +103,7 @@ Future<TileLoadResult> loadTile(
 } // namespace
 
 TEST_CASE("Test create layer json terrain loader") {
-  CesiumGltfConverters::registerAllConverterTypes();
+  Cesium3DTilesContent::registerAllTileContentTypes();
 
   auto pMockedAssetAccessor = std::make_shared<SimpleAssetAccessor>(
       std::map<std::string, std::shared_ptr<SimpleAssetRequest>>{});
@@ -124,7 +122,8 @@ TEST_CASE("Test create layer json terrain loader") {
       pMockedCreditSystem};
 
   SUBCASE("Create layer json loader") {
-    auto layerJsonPath = testDataPath / "QuantizedMesh.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "QuantizedMesh.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -162,7 +161,7 @@ TEST_CASE("Test create layer json terrain loader") {
     const auto& rootRegion = rootLooseRegion.getBoundingRegion();
     CHECK(rootTile.isEmptyContent());
     CHECK(rootTile.getUnconditionallyRefine());
-    CHECK(rootTile.getRefine() == Cesium3DTiles::TileRefine::Replace);
+    CHECK(rootTile.getRefine() == TileRefine::Replace);
     CHECK(rootRegion.getRectangle().getWest() == Approx(-Math::OnePi));
     CHECK(rootRegion.getRectangle().getEast() == Approx(Math::OnePi));
     CHECK(rootRegion.getRectangle().getSouth() == Approx(-Math::PiOverTwo));
@@ -208,7 +207,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load error layer json with empty tiles array") {
-    auto layerJsonPath = testDataPath / "EmptyTilesArray.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "EmptyTilesArray.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -227,7 +227,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load error layer json with no tiles field") {
-    auto layerJsonPath = testDataPath / "NoTiles.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "NoTiles.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -246,7 +247,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load layer json with metadataAvailability field") {
-    auto layerJsonPath = testDataPath / "MetadataAvailability.tile.json";
+    auto layerJsonPath = testDataPath / "CesiumTerrainTileJson" /
+                         "MetadataAvailability.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -275,7 +277,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load layer json with OctVertexNormals extension") {
-    auto layerJsonPath = testDataPath / "OctVertexNormals.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "OctVertexNormals.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -313,11 +316,13 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load multiple layers") {
-    auto layerJsonPath = testDataPath / "ParentUrl.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "ParentUrl.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
-    auto parentJsonPath = testDataPath / "Parent.tile.json";
+    auto parentJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "Parent.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"Parent/layer.json", createMockAssetRequest(parentJsonPath)});
 
@@ -350,7 +355,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load layer json with partial availability") {
-    auto layerJsonPath = testDataPath / "PartialAvailability.tile.json";
+    auto layerJsonPath = testDataPath / "CesiumTerrainTileJson" /
+                         "PartialAvailability.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -372,7 +378,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load layer json with attribution") {
-    auto layerJsonPath = testDataPath / "WithAttribution.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "WithAttribution.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -391,7 +398,8 @@ TEST_CASE("Test create layer json terrain loader") {
   }
 
   SUBCASE("Load layer json with watermask") {
-    auto layerJsonPath = testDataPath / "WaterMask.tile.json";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "WaterMask.tile.json";
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"layer.json", createMockAssetRequest(layerJsonPath)});
 
@@ -479,9 +487,12 @@ TEST_CASE("Test create layer json terrain loader") {
     };
 
     // Setup mock files
-    auto layerJsonPath = testDataPath / "ParentUrl.tile.json";
-    auto parentJsonPath = testDataPath / "Parent.tile.json";
-    auto tileContentPath = testDataPath / "tile.terrain";
+    auto layerJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "ParentUrl.tile.json";
+    auto parentJsonPath =
+        testDataPath / "CesiumTerrainTileJson" / "Parent.tile.json";
+    auto tileContentPath =
+        testDataPath / "CesiumTerrainTileJson" / "tile.terrain";
 
     auto pHeaderTrackingAccessor =
         std::make_shared<HeaderTrackingAssetAccessor>(
@@ -582,7 +593,7 @@ TEST_CASE("Test create layer json terrain loader") {
 }
 
 TEST_CASE("Test load layer json tile content") {
-  CesiumGltfConverters::registerAllConverterTypes();
+  Cesium3DTilesContent::registerAllTileContentTypes();
 
   auto pMockedAssetAccessor = std::make_shared<SimpleAssetAccessor>(
       std::map<std::string, std::shared_ptr<SimpleAssetRequest>>{});
@@ -619,7 +630,8 @@ TEST_CASE("Test load layer json tile content") {
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"0.0.0/1.0.0.terrain?extensions=one-two",
          createMockAssetRequest(
-             testDataPath / "tile.metadataavailability.terrain")});
+             testDataPath / "CesiumTerrainTileJson" /
+             "tile.metadataavailability.terrain")});
 
     // check tile availability before loading
     const auto& loaderLayers = loader.getLayers();
@@ -669,7 +681,8 @@ TEST_CASE("Test load layer json tile content") {
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"0.0.0/1.0.0.terrain?param=some_parameter_here&extensions=one-two",
          createMockAssetRequest(
-             testDataPath / "tile.metadataavailability.terrain")});
+             testDataPath / "CesiumTerrainTileJson" /
+             "tile.metadataavailability.terrain")});
 
     // check the load result
     auto tileLoadResultFuture = loadTile(
@@ -704,7 +717,8 @@ TEST_CASE("Test load layer json tile content") {
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"0.0.0/1.0.0.terrain",
          createMockAssetRequest(
-             testDataPath / "tile.metadataavailability.terrain")});
+             testDataPath / "CesiumTerrainTileJson" /
+             "tile.metadataavailability.terrain")});
 
     // check tile availability before loading
     const auto& loaderLayers = loader.getLayers();
@@ -777,7 +791,8 @@ TEST_CASE("Test load layer json tile content") {
     LayerJsonTerrainLoader loader{tilingScheme, projection, std::move(layers)};
 
     // mock tile content request
-    auto pMockRequest = createMockAssetRequest(testDataPath / "tile.terrain");
+    auto pMockRequest = createMockAssetRequest(
+        testDataPath / "CesiumTerrainTileJson" / "tile.terrain");
 
     // load tile from the first layer
     pMockedAssetAccessor->mockCompletedRequests.insert(
@@ -852,7 +867,8 @@ TEST_CASE("Test load layer json tile content") {
 
     // mock tile content request
     auto pMockRequest = createMockAssetRequest(
-        testDataPath / "tile.metadataavailability.terrain");
+        testDataPath / "CesiumTerrainTileJson" /
+        "tile.metadataavailability.terrain");
 
     // load tile from the first layer. But the tile from the second layer
     // will be loaded as well to add the availability to the second layer
@@ -927,7 +943,8 @@ TEST_CASE("Test load layer json tile content") {
     // mock tile content request
     pMockedAssetAccessor->mockCompletedRequests.insert(
         {"0.0.0/1.0.0.terrain",
-         createMockAssetRequest(testDataPath / "nonexistent.terrain")});
+         createMockAssetRequest(
+             testDataPath / "CesiumTerrainTileJson" / "nonexistent.terrain")});
 
     // check the load result
     auto tileLoadResultFuture = loadTile(
@@ -948,7 +965,7 @@ TEST_CASE("Test load layer json tile content") {
 }
 
 TEST_CASE("Test creating tile children for layer json") {
-  CesiumGltfConverters::registerAllConverterTypes();
+  Cesium3DTilesContent::registerAllTileContentTypes();
 
   auto pMockedAssetAccessor = std::make_shared<SimpleAssetAccessor>(
       std::map<std::string, std::shared_ptr<SimpleAssetRequest>>{});

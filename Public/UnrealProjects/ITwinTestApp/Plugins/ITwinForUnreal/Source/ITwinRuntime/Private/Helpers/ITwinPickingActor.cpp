@@ -14,7 +14,6 @@
 #include <CesiumMetadataPickingBlueprintLibrary.h>
 #include <CesiumMetadataValue.h>
 #include <ITwinMetadataConstants.h>
-#include <Population/ITwinPopulation.h>
 
 #include <Components/InputComponent.h>
 #include <Containers/Ticker.h>
@@ -297,48 +296,28 @@ void AITwinPickingActor::DeSelect(AITwinIModel* iModel)
 	}
 }
 
-void AITwinPickingActor::HoverUnderCursor(FITwinHoverOptions const& Options)
+void AITwinPickingActor::HoverUnderCursor(bool const bHoverElement, bool const bHoverMaterial)
 {
 	AITwinIModel* HoveredIModel = nullptr;
 	ITwinElementID HoveredElem = ITwin::NOT_ELEMENT;
 	std::optional<uint64_t> HoveredMat; // ID 0 is a valid (default) material, hence the optional
-	AITwinPopulation* HoveredPopulation = nullptr;
-	if (Options.AnyHoverEnabled())
+	if (bHoverElement || bHoverMaterial)
 	{
-		bool const bStopAfterFirstIModel = !Options.bHoverPopulation;
 		FVector2D MousePosition; FVector TraceStart, TraceEnd;
 		FITwinTracingHelper TracingHelper;
 		TracingHelper.VisitElementsUnderCursor(GetWorld(), MousePosition, TraceStart, TraceEnd,
 			[&](FHitResult const& HitResult, ITwinElementID const& EltID)
 			{
-				if (bStopAfterFirstIModel && HoveredIModel)
+				if (HoveredIModel || !HitResult.HasValidHitObjectHandle() || !HitResult.GetActor())
 					return;
-				if (!HitResult.HasValidHitObjectHandle() || !HitResult.GetActor())
-					return;
-
 				auto* iModel = Cast<AITwinIModel>(HitResult.GetActor()->GetOwner());
-				if (iModel)
-				{
-					HoveredIModel = iModel;
-					if (Options.bHoverElement && GetInternals(*iModel).HasElementWithID(EltID))
-						HoveredElem = EltID;
-					if (Options.bHoverMaterial)
-						HoveredMat = ITwin::GetMaterialIDFromHit(HitResult, *iModel);
-				}
-				if (Options.bHoverPopulation && !HoveredPopulation)
-				{
-					AITwinPopulation* HitPopulation = Cast<AITwinPopulation>(HitResult.GetActor());
-					if (HitPopulation)
-					{
-						bool const bHoverInstance = !HitPopulation->IsHiddenInGame()
-							&& HitResult.Item != INDEX_NONE
-							&& (!Options.bRestrictToAnimatedPopulation || HitPopulation->IsPartOfPathAnimation());
-						HitPopulation->SetHoveredInstanceIndex(
-							bHoverInstance ? HitResult.Item : INDEX_NONE);
-						if (bHoverInstance)
-							HoveredPopulation = HitPopulation;
-					}
-				}
+				if (!iModel)
+					return;
+				HoveredIModel = iModel;
+				if (bHoverElement && GetInternals(*iModel).HasElementWithID(EltID))
+					HoveredElem = EltID;
+				if (bHoverMaterial)
+					HoveredMat = ITwin::GetMaterialIDFromHit(HitResult, *iModel);
 			},
 			/*MaxUniqueElementsHit*/1);
 	}
@@ -354,20 +333,9 @@ void AITwinPickingActor::HoverUnderCursor(FITwinHoverOptions const& Options)
 			GetInternals(**Iter).SetHover(ITwin::NOT_ELEMENT, ITwin::NOT_MATERIAL);
 		}
 	}
-	// Only one population can be hovered at a time.
-	for (TActorIterator<AITwinPopulation> Iter(GetWorld()); Iter; ++Iter)
-	{
-		if (*Iter != HoveredPopulation)
-		{
-			(*Iter)->SetHoveredInstanceIndex(INDEX_NONE);
-		}
-	}
 }
 
 void AITwinPickingActor::ClearHover()
 {
-	HoverUnderCursor(FITwinHoverOptions{
-		.bHoverElement = false,
-		.bHoverMaterial = false,
-		.bHoverPopulation = false });
+	HoverUnderCursor(false, false);
 }

@@ -261,17 +261,6 @@ float AITwinInteractiveTool::GetGizmo2DSizeFactor() const
 	return GetGizmo2DSizeFactorImpl();
 }
 
-FQuat AITwinInteractiveTool::GetGizmo2DAxesRotation() const
-{
-	FQuat AxesRotation = GetGizmo2DAxesRotationImpl();
-	if (AxesRotation.ContainsNaN())
-	{
-		BE_LOGW("TransformGizmo", "Invalid 2D gizmo axes rotation, falling back to world axes");
-		return FQuat::Identity;
-	}
-	return AxesRotation.GetNormalized();
-}
-
 bool AITwinInteractiveTool::StartMovingSelectionOnSurface(bool bChangeHeightOnly /*= false*/)
 {
 	return StartMovingSelectionOnSurfaceImpl(bChangeHeightOnly);
@@ -280,22 +269,6 @@ bool AITwinInteractiveTool::StartMovingSelectionOnSurface(bool bChangeHeightOnly
 bool AITwinInteractiveTool::StartRotatingSelection()
 {
 	return StartRotatingSelectionImpl();
-}
-
-bool AITwinInteractiveTool::StartRotatingSelectionAroundAxis(EAxis::Type Axis)
-{
-	switch (Axis)
-	{
-	case EAxis::X:
-		return StartGenericGizmoDrag(EGizmoDragMode::RotateX);
-	case EAxis::Y:
-		return StartGenericGizmoDrag(EGizmoDragMode::RotateY);
-	case EAxis::Z:
-		return StartRotatingSelection();
-	default:
-		BE_LOGW("TransformGizmo", "Invalid rotation axis for a gizmo rotation drag");
-		return false;
-	}
 }
 
 bool AITwinInteractiveTool::StartScalingSelection()
@@ -359,15 +332,6 @@ bool AITwinInteractiveTool::StartGenericGizmoDrag(EGizmoDragMode Mode)
 	}
 	bGizmoDragCursorMoved = false;
 
-	// Orientation of the gizmo axes: identity by default (world axes); the cut-out plane supplies
-	// its own orientation, so its drags operate in plane-local space (like the 3D gizmo). The axes
-	// are captured at drag start, so the whole drag stays relative to the starting transform.
-	const FQuat GizmoAxes = GetGizmo2DAxesRotation();
-	if (Mode == EGizmoDragMode::Height)
-	{
-		GizmoDragHeightAxis = GizmoAxes.GetAxisZ();
-	}
-
 	if (Mode == EGizmoDragMode::ScaleUniform)
 	{
 		FVector2D AnchorPixel;
@@ -380,12 +344,10 @@ bool AITwinInteractiveTool::StartGenericGizmoDrag(EGizmoDragMode Mode)
 			return false;
 	}
 
-	if (Mode == EGizmoDragMode::RotateZ || Mode == EGizmoDragMode::RotateX
-		|| Mode == EGizmoDragMode::RotateY)
+	if (Mode == EGizmoDragMode::RotateZ)
 	{
-		// Record the screen-space angle of the cursor around the selection, and measure the
-		// on-screen direction of an increasing world angle around the rotation axis (which depends
-		// on the camera orientation).
+		// Record the screen-space angle of the cursor around the selection, and measure the on-screen
+		// direction of an increasing world yaw (which depends on the camera orientation).
 		const FVector AnchorLocation = GizmoDragStartTransform.GetLocation();
 		FVector2D AnchorPixel;
 		if (!PlayerController->ProjectWorldLocationToScreen(AnchorLocation, AnchorPixel, true))
@@ -395,20 +357,14 @@ bool AITwinInteractiveTool::StartGenericGizmoDrag(EGizmoDragMode Mode)
 			return false;
 		GizmoDragStartScreenAngle = FMath::Atan2(ToCursor.Y, ToCursor.X);
 
-		const FVector RotationAxis = (Mode == EGizmoDragMode::RotateX) ? GizmoAxes.GetAxisX()
-			: (Mode == EGizmoDragMode::RotateY) ? GizmoAxes.GetAxisY() : GizmoAxes.GetAxisZ();
-		// Unit vector lying in the rotation plane, used to probe the on-screen spin direction.
-		const FVector ProbeSeed = (Mode == EGizmoDragMode::RotateX)
-			? GizmoAxes.GetAxisY() : GizmoAxes.GetAxisX();
-		GizmoDragRotationAxis = RotationAxis;
 		constexpr double ProbeRadius = 100.;
 		constexpr double ProbeAngle = 0.1;
 		FVector2D Probe0Pixel, Probe1Pixel;
 		if (!PlayerController->ProjectWorldLocationToScreen(
-				AnchorLocation + ProbeSeed * ProbeRadius, Probe0Pixel, true)
+				AnchorLocation + FVector(ProbeRadius, 0., 0.), Probe0Pixel, true)
 			|| !PlayerController->ProjectWorldLocationToScreen(
-				AnchorLocation + FQuat(RotationAxis, ProbeAngle).RotateVector(ProbeSeed) * ProbeRadius,
-				Probe1Pixel, true))
+				AnchorLocation + FVector(ProbeRadius * FMath::Cos(ProbeAngle),
+										 ProbeRadius * FMath::Sin(ProbeAngle), 0.), Probe1Pixel, true))
 		{
 			return false;
 		}
@@ -481,31 +437,19 @@ void AITwinInteractiveTool::TickGenericGizmoDrag()
 
 	if (GizmoDragMode == EGizmoDragMode::Height)
 	{
-		// Translate the selection along the drag's translation axis - the gizmo Z axis: world up by
-		// default, the plane normal for the cut-out plane - by projecting the cursor motion onto
-		// the on-screen direction of that axis.
+		// Change the height of the selection, following the vertical cursor motion.
 		const FVector StartLocation = GizmoDragStartTransform.GetLocation();
 		constexpr double ProbeDist = 100.; // 1 meter
-		FVector2D BasePixel, ProbePixel;
+		FVector2D BasePixel, UpPixel;
 		if (PlayerController->ProjectWorldLocationToScreen(StartLocation, BasePixel, true)
 			&& PlayerController->ProjectWorldLocationToScreen(
-				StartLocation + GizmoDragHeightAxis * ProbeDist, ProbePixel, true)
-			&& (ProbePixel - BasePixel).SizeSquared() > UE_KINDA_SMALL_NUMBER)
+				StartLocation + FVector(0., 0., ProbeDist), UpPixel, true)
+			&& FMath::Abs(BasePixel.Y - UpPixel.Y) > UE_KINDA_SMALL_NUMBER)
 		{
-			// Screen direction and length of a 1-meter step along the axis.
-			const FVector2D ProbeDir = ProbePixel - BasePixel;
-			const double DeltaDist = ProbeDist
-				* FVector2D::DotProduct(CursorPixel - GizmoDragStartCursorPixel, ProbeDir)
-				/ ProbeDir.SizeSquared();
-			FVector NewLocation = StartLocation + GizmoDragHeightAxis * DeltaDist;
-			// The 10 cm ground snap only makes sense when translating vertically (it would pull a
-			// tilted cut-out plane off its normal axis).
-			if (FMath::IsNearlyEqual(FMath::Abs(GizmoDragHeightAxis.Z), 1., UE_KINDA_SMALL_NUMBER))
-			{
-				NewLocation = SnapGizmoLocationToGround(NewLocation);
-			}
+			const double PixelsPerProbe = BasePixel.Y - UpPixel.Y; // >0 when world up is screen up
+			const double DeltaZ = (GizmoDragStartCursorPixel.Y - CursorPixel.Y) * ProbeDist / PixelsPerProbe;
 			FTransform NewTransform = GizmoDragStartTransform;
-			NewTransform.SetTranslation(NewLocation);
+			NewTransform.SetTranslation(SnapGizmoLocationToGround(StartLocation + FVector(0., 0., DeltaZ)));
 			SetSelectionTransform(NewTransform);
 		}
 	}
@@ -547,11 +491,9 @@ void AITwinInteractiveTool::TickGenericGizmoDrag()
 		NewTransform.SetScale3D(NewScale);
 		SetSelectionTransform(NewTransform);
 	}
-	else if (GizmoDragMode == EGizmoDragMode::RotateZ || GizmoDragMode == EGizmoDragMode::RotateX
-		|| GizmoDragMode == EGizmoDragMode::RotateY)
+	else if (GizmoDragMode == EGizmoDragMode::RotateZ)
 	{
-		// Rotate the selection around the drag's axis (one of the gizmo axes, captured at drag
-		// start - see StartGenericGizmoDrag), following the cursor around the projected anchor.
+		// Rotate the selection around the vertical axis, following the cursor around it.
 		FVector2D AnchorPixel;
 		if (PlayerController->ProjectWorldLocationToScreen(
 				GizmoDragStartTransform.GetLocation(), AnchorPixel, true))
@@ -560,11 +502,11 @@ void AITwinInteractiveTool::TickGenericGizmoDrag()
 			if (!ToCursor.IsNearlyZero())
 			{
 				const double CursorAngle = FMath::Atan2(ToCursor.Y, ToCursor.X);
-				const double DeltaAngleRad = GizmoDragSpinSign
+				const double DeltaYawRad = GizmoDragSpinSign
 					* FMath::FindDeltaAngleRadians(GizmoDragStartScreenAngle, CursorAngle);
 				FTransform NewTransform = GizmoDragStartTransform;
 				NewTransform.SetRotation(
-					FQuat(GizmoDragRotationAxis, DeltaAngleRad) * GizmoDragStartTransform.GetRotation());
+					FQuat(FVector::ZAxisVector, DeltaYawRad) * GizmoDragStartTransform.GetRotation());
 				SetSelectionTransform(NewTransform);
 			}
 		}

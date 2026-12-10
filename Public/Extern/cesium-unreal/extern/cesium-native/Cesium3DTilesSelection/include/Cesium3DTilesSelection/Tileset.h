@@ -39,9 +39,6 @@ class TilesetFrameState;
  * href="https://github.com/CesiumGS/3d-tiles/tree/master/specification">3D
  * Tiles tileset</a>, used for streaming massive heterogeneous 3D geospatial
  * datasets.
- *
- * This supports both `tileset.json` and `*.tileset.gltf` assets, as well as
- * `layer.json` quantized-mesh assets.
  */
 class CESIUM3DTILESSELECTION_API Tileset final {
 public:
@@ -60,9 +57,9 @@ public:
       const TilesetOptions& options = TilesetOptions());
 
   /**
-   * @brief Constructs a new instance with a given URL.
+   * @brief Constructs a new instance with a given `tileset.json` URL.
    * @param externals The external interfaces to use.
-   * @param url The URL of the tileset.
+   * @param url The URL of the `tileset.json`.
    * @param options Additional options for the tileset.
    */
   Tileset(

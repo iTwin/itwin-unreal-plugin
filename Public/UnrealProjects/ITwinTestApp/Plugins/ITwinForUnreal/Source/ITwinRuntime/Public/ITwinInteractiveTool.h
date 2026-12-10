@@ -180,13 +180,6 @@ public:
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
 	float GetGizmo2DSizeFactor() const;
 
-	/// World-space orientation of the 2D gizmo axes for the current selection: identity by default
-	/// (the gizmo operates along the world axes), but tools may return the selection's own
-	/// orientation so that the vertical arrow, the crossed rotation arcs and the matching drags
-	/// operate along the selection's local axes (cut-out plane: translation along the plane normal
-	/// - the local Z axis - and rotations around the two in-plane tangent axes).
-	FQuat GetGizmo2DAxesRotation() const;
-
 	/// Starts moving the current selection on the scene surface: the selection follows the surface
 	/// under the mouse (through SetSelectionTransform) until the left mouse button is released.
 	/// If bChangeHeightOnly is true, only the height (Z) of the selection is changed, following the
@@ -202,15 +195,6 @@ public:
 	/// Returns true if the interactive rotation was started (or was already in progress).
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
 	bool StartRotatingSelection();
-
-	/// Starts rotating the current selection around the given gizmo axis (X or Y, as oriented by
-	/// GetGizmo2DAxesRotation - the cut-out plane's local in-plane axes; Z routes to
-	/// StartRotatingSelection, honoring tool overrides), following the mouse motion (through
-	/// SetSelectionTransform), until the left mouse button is released.
-	/// Triggered when the user grabs one of the crossed rotation arcs of the 2D gizmo (cut-out
-	/// plane; see Uses2DGizmo).
-	/// Returns true if the interactive rotation was started (or was already in progress).
-	bool StartRotatingSelectionAroundAxis(EAxis::Type Axis);
 
 	/// Starts uniformly scaling the selection using the 2D gizmo until mouse release.
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
@@ -284,9 +268,6 @@ protected:
 	/// Default implementation: the 2D gizmo is drawn twice as big as the compact size used for spline
 	/// points (see AITwinSplineTool override).
 	virtual float GetGizmo2DSizeFactorImpl() const { return 2.f; }
-	/// Default implementation: the 2D gizmo axes are world-aligned (see GetGizmo2DAxesRotation and
-	/// the AITwinPopulationTool override for the cut-out plane).
-	virtual FQuat GetGizmo2DAxesRotationImpl() const { return FQuat::Identity; }
 	/// Default implementation: both drags are provided generically (see StartGenericGizmoDrag) -
 	/// height-only drags follow the vertical cursor motion, while horizontal moves preserve the
 	/// initial ground clearance when a visible surface can be traced beneath the selection.
@@ -300,13 +281,9 @@ protected:
 	enum class EGizmoDragMode : uint8
 	{
 		None,
-		//! Translate along the gizmo Z axis (world up by default, the plane normal for the cut-out
-		//! plane - see GetGizmo2DAxesRotation), following the cursor motion.
-		Height,
+		Height,      //!< change the height (Z) of the selection, following the vertical cursor motion
 		TranslateXY, //!< move horizontally while preserving the initial ground clearance
-		RotateZ,     //!< rotate the selection around the gizmo Z axis (vertical by default), following the cursor around it
-		RotateX,     //!< rotate the selection around the gizmo X axis (cut-out plane: in-plane tangent)
-		RotateY,     //!< rotate the selection around the gizmo Y axis (cut-out plane: in-plane tangent)
+		RotateZ,     //!< rotate the selection around the vertical axis, following the cursor around it
 		ScaleUniform //!< scale all axes by the same factor
 	};
 	/// Starts a generic drag of the selection. Returns true if started (or already in progress).
@@ -333,15 +310,9 @@ private:
 	//! Cursor position at drag start, in viewport pixels.
 	FVector2D GizmoDragStartCursorPixel = FVector2D::ZeroVector;
 	FVector2D GizmoDragSurfacePickOffset = FVector2D::ZeroVector;
-	//! World-space translation axis of a Height drag (the gizmo Z axis, captured at drag start).
-	FVector GizmoDragHeightAxis = FVector::ZAxisVector;
-	//! World-space axis of a rotation drag (one of the gizmo axes, captured at drag start so the
-	//! drag stays relative to the starting transform).
-	FVector GizmoDragRotationAxis = FVector::ZAxisVector;
 	//! Screen-space angle of the cursor around the selection at rotation-drag start.
 	double GizmoDragStartScreenAngle = 0.;
-	//! On-screen direction (+1/-1) of an increasing world angle around the rotation axis, measured
-	//! at rotation-drag start.
+	//! On-screen direction (+1/-1) of an increasing world yaw, measured at rotation-drag start.
 	double GizmoDragSpinSign = 1.;
 	FVector2D GizmoDragScaleStartOffset = FVector2D::ZeroVector;
 	//! The drag only modifies the selection once the cursor has actually moved, so that a simple

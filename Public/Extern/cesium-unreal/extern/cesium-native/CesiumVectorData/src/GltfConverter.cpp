@@ -1,3 +1,4 @@
+#include <Cesium3DTilesReader/ExtensionSchemaMaxarContentGeoJsonReader.h>
 #include <CesiumGeometry/Transforms.h>
 #include <CesiumGeospatial/BoundingRegion.h>
 #include <CesiumGeospatial/BoundingRegionBuilder.h>
@@ -21,7 +22,6 @@
 #include <CesiumGltf/Scene.h>
 #include <CesiumGltf/Schema.h>
 #include <CesiumGltfContent/GltfUtilities.h>
-#include <CesiumTilesetJsonReader/ExtensionSchemaMaxarContentGeoJsonReader.h>
 #include <CesiumUtility/Assert.h>
 #include <CesiumUtility/ErrorList.h>
 #include <CesiumUtility/IntrusivePointer.h>
@@ -851,7 +851,7 @@ ConverterResult GltfConverter::convert(
 }
 
 ConvertSchemaResult GltfConverter::convertSchema(
-    const CesiumTilesetJson::ExtensionSchemaMaxarContentGeoJson& maxarSchema) {
+    const Cesium3DTiles::ExtensionSchemaMaxarContentGeoJson& maxarSchema) {
   IntrusivePointer<Schema> pSchema;
   Schema& schema = pSchema.emplace();
   schema.id = "default";

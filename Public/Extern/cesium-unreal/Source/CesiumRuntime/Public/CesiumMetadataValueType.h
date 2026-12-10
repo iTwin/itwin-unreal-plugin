@@ -10,7 +10,7 @@
 
 #include "CesiumMetadataValueType.generated.h"
 
-namespace CesiumTilesetJson {
+namespace Cesium3DTiles {
 struct ClassProperty;
 }
 
@@ -196,10 +196,10 @@ struct CESIUMRUNTIME_API FCesiumMetadataValueType {
 
   /**
    * Deduces the corresponding value type for a given
-   * @ref CesiumTilesetJson::ClassProperty.
+   * Cesium3DTiles::ClassProperty.
    */
   static FCesiumMetadataValueType
-  fromClassProperty(const CesiumTilesetJson::ClassProperty& property);
+  fromClassProperty(const Cesium3DTiles::ClassProperty& property);
 };
 
 template <typename T>

@@ -10,16 +10,10 @@
 #include <CesiumUtility/ExtensibleObject.h>
 
 #include <memory>
-#include <optional>
 #include <variant>
 #include <vector>
 
-namespace CesiumRasterOverlays {
-struct RasterOverlayDetails;
-}
-
 namespace Cesium3DTilesSelection {
-
 /**
  * @brief A content tag that indicates the @ref TilesetContentLoader does not
  * know if a tile's content will point to a mesh content or an external
@@ -59,21 +53,9 @@ struct CESIUM3DTILESSELECTION_API TileEmptyContent {};
 struct CESIUM3DTILESSELECTION_API TileExternalContent
     : public CesiumUtility::ExtensibleObject {
   /**
-   * @brief Construct the external content object.
-   *
-   * @param implicit Whether the tile is the root of an implicit tileset.
-   */
-  TileExternalContent(bool implicit = false) : isImplicit(implicit) {}
-
-  /**
    * @brief The metadata associated with this tileset.
    */
   TilesetMetadata metadata;
-
-  /**
-   * @brief Indicates that the tile is the root of an implicit tileset.
-   */
-  bool isImplicit;
 };
 
 /**
@@ -258,10 +240,8 @@ public:
    * @ref IPrepareRendererResources::prepareInLoadThread.
    */
   void setModifiedModelAndRenderResources(
-      CesiumGltf::Model&& loadResult,
-      void* pModifiedRenderResources,
-      std::optional<CesiumRasterOverlays::RasterOverlayDetails>&&
-          rasterOverlayDetails = std::nullopt) noexcept;
+      CesiumGltf::Model&& modifiedModel,
+      void* pModifiedRenderResources) noexcept;
 
   /**
    * @brief Resets the modified model and renderer resources after they have
@@ -282,35 +262,33 @@ public:
   void replaceWithModifiedModel() noexcept;
 
   /**
-   * @brief Returns whether this tile is currently being upsampled.
+   * @brief Returns whether this tile is currently being up-sampled.
    * It should only be called by the main thread.
    */
-  bool isBeingUpsampled() const noexcept;
+  bool isBeingUpSampled() const noexcept;
 
   /**
-   * @brief Increment the current upsampling task count.
+   * @brief Increment the current up-sampling task count.
    * It should only be called by the main thread.
    */
-  void incrementUpsamplingTaskCount() const noexcept;
+  void incrementUpSamplingTaskCount() const noexcept;
 
   /**
-   * @brief Decrement the current upsampling task count.
+   * @brief Decrement the current up-sampling task count.
    * It should only be called by the main thread.
    */
-  void decrementUpsamplingTaskCount() const noexcept;
+  void decrementUpSamplingTaskCount() const noexcept;
 
 private:
   CesiumGltf::Model _model;
   void* _pRenderResources;
-  CesiumRasterOverlays::RasterOverlayDetails _rasterOverlayDetails;
 
   GltfModifierState _modifierState;
   std::optional<CesiumGltf::Model> _modifiedModel;
   void* _pModifiedRenderResources;
-  std::optional<CesiumRasterOverlays::RasterOverlayDetails>
-      _modifiedRasterOverlayDetails;
-  mutable int32_t _activeUpsamplingTaskCount;
+  mutable int32_t _activeUpSamplingTaskCount;
 
+  CesiumRasterOverlays::RasterOverlayDetails _rasterOverlayDetails;
   std::vector<CesiumUtility::Credit> _credits;
   float _lodTransitionFadePercentage;
 };

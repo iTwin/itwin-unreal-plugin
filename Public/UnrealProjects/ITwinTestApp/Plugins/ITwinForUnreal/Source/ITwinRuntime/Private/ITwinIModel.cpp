@@ -3072,7 +3072,7 @@ void AITwinIModel::OnSavedViewInfosRetrieved(bool bSuccess, FSavedViewInfos cons
 	{
 		groupsProgress.GroupsProcessed++;
 		ensure(groupsProgress.GroupsProcessed <= groupsProgress.GroupsCount + 1);
-		if (SavedViews.GroupId.IsEmpty())
+		if (SavedViews.GroupId == "")
 		{
 			UE_LOG(LogITwin, Display, TEXT("[SavedViews] Finished retrieving ungrouped saved views!"));
 			groupsProgress.GroupsProcessed = 0;

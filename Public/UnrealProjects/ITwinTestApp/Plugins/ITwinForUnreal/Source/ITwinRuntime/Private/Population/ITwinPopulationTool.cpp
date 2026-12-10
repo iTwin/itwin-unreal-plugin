@@ -535,7 +535,6 @@ public:
 	bool ShowOnlyTranslationZGizmo() const;
 	bool ShowOnlyTranslationXYGizmo() const;
 	bool Uses2DGizmo() const;
-	FQuat GetGizmo2DAxesRotation() const;
 
 	AITwinPopulation* PreLoadPopulation(const FString& AssetPath, AdvViz::SDK::RefID targetGroupId);
 	TArray<FString> GetAssetLoadingErrors(const FString& AssetPath, bool bAssetShouldExist) const;
@@ -869,31 +868,17 @@ void AITwinPopulationTool::FImpl::DeleteSelectedInstance()
 
 bool AITwinPopulationTool::FImpl::ShowOnlyTranslationZGizmo() const
 {
-	// Cut-out plane can only be translated along its normal (the gizmo Z axis, see
-	// GetGizmo2DAxesRotation).
+	// Cut-out plane can only be moved along Z axis.
 	return selectedPopulation
 		&& selectedPopulation->GetObjectType() == EITwinInstantiatedObjectType::ClippingPlane;
 }
 
-FQuat AITwinPopulationTool::FImpl::GetGizmo2DAxesRotation() const
-{
-	// The cut-out plane's 2D gizmo operates in plane-local space, like the 3D gizmo: the vertical
-	// arrow translates along the plane normal (the local Z axis, see GetPlaneEquationFromTransform)
-	// and the crossed rotation arcs rotate around the two in-plane tangent axes (local X and Y).
-	// Other selections keep the default world-aligned gizmo axes.
-	if (ShowOnlyTranslationZGizmo())
-	{
-		return GetSelectionTransform().GetRotation();
-	}
-	return FQuat::Identity;
-}
-
 bool AITwinPopulationTool::FImpl::Uses2DGizmo() const
 {
-	// All population selections use the 2D gizmo, including cut-out primitives: the cut-out box
-	// uses the standard arrows/arc/scale frame, while the cut-out plane gets a vertical arrow and
-	// dedicated crossed rotation arcs (see EITwinGizmo2DHorizontalMode::RotateXY).
-	return selectedPopulation != nullptr;
+	// We disable new gizmo for now for cut-out primitives.
+	return selectedPopulation
+		&& selectedPopulation->GetObjectType() != EITwinInstantiatedObjectType::ClippingPlane
+		&& selectedPopulation->GetObjectType() != EITwinInstantiatedObjectType::ClippingBox;
 }
 
 bool AITwinPopulationTool::FImpl::IsPopulationModeActivated() const
@@ -1602,10 +1587,8 @@ bool AITwinPopulationTool::FImpl::DoMouseClickAction()
 				static_cast<size_t>(selectedPopulation->GetObjectType())].AngleZ;
 			if (APlayerController* PlayerController = owner.GetWorld()->GetFirstPlayerController())
 				PlayerController->SetIgnoreLookInput(true);
-			if (owner.Uses2DGizmo() && !owner.ShowOnlyTranslationZGizmo())
+			if (owner.Uses2DGizmo())
 			{
-				// NB: the placement arc is skipped for the cut-out plane (ShowOnlyTranslationZGizmo),
-				// whose rotation around the vertical axis is meaningless.
 				if (UITwinTransform2DGizmoWidget* Gizmo = UITwinTransform2DGizmoWidget::Get(owner.GetWorld()))
 				{
 					PlacementRotationGizmo = Gizmo;
@@ -3100,14 +3083,8 @@ bool AITwinPopulationTool::GetSelectedInstanceGizmoFootprint(TArray<FVector>& Ou
 TOptional<double> AITwinPopulationTool::GetSelectedInstanceGizmoTopOffset() const
 {
 	const AITwinPopulation* Population = Impl->GetSelectedPopulation();
-	if (!Population || !Impl->HasSelectedInstance()
-		// The cut-out plane's vertical arrow follows the plane normal and starts right at the gizmo
-		// anchor (a visible point of the infinite plane): the world-Z bounds offset is meaningless
-		// for it (and could be huge for a steeply tilted plane).
-		|| Population->GetObjectType() == EITwinInstantiatedObjectType::ClippingPlane)
-	{
+	if (!Population || !Impl->HasSelectedInstance())
 		return {};
-	}
 	return GetBoundsGizmoTopOffset(Population->GetMasterMeshBoundingBox(),
 		Population->GetInstanceTransform(Impl->GetSelectedInstanceIndex()), GetSelectionTransform().GetLocation());
 }
@@ -4179,13 +4156,10 @@ void AITwinPopulationTool::FImpl::OnActivatePicking(bool bActivate)
 				ITwin::ActivateSplineTool(owner.GetWorld(), EITwinSplineUsage::SplinePopulation, SplineTool);
 			SetAllPopulationProxiesVisibility(true);
 		}
-		// Enable collisions, so that hovering can work.
-		AITwinPopulation::EnableCollisions(owner.GetWorld(), true, std::nullopt);
 	}
 	else
 	{
 		HideAllPopulationProxies();
-		AITwinPopulation::EnableCollisions(owner.GetWorld(), false, std::nullopt);
 	}
 }
 
@@ -5045,8 +5019,6 @@ void AITwinPopulationTool::Deactivate()
 	ActivationEvent.Broadcast(false);
 
 	Impl->HideAllPopulationProxies();
-
-	AITwinPopulation::EnableCollisions(GetWorld(), false, std::nullopt);
 }
 
 void AITwinPopulationTool::FImpl::ToggleSplineToolForSelectedPath()
@@ -5129,11 +5101,6 @@ bool AITwinPopulationTool::ShowOnlyTranslationZGizmoImpl() const
 bool AITwinPopulationTool::Uses2DGizmoImpl() const
 {
 	return Impl->Uses2DGizmo();
-}
-
-FQuat AITwinPopulationTool::GetGizmo2DAxesRotationImpl() const
-{
-	return Impl->GetGizmo2DAxesRotation();
 }
 
 namespace

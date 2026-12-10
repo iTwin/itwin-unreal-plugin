@@ -580,6 +580,11 @@ void UITwinAnimPathHelper::Set3DObjects(const TArray<FString>& Assets)
 	for (auto Asset : Assets)
 	{
 		paths.push_back(TCHAR_TO_UTF8(*Asset));
+
+		//TArray<FString> Parts;
+		//Asset.ParseIntoArray(Parts, TEXT("###"), /*InCullEmpty=*/false);
+		//if (Parts.Num() > 2)
+		//	Impl->Objects.Add(Parts[2]);
 		Impl->Objects.Add(Asset);
 	}
 	auto pathProp = Impl->PathProp->GetAutoLock();
