@@ -141,6 +141,21 @@ namespace
 		}
 	}
 
+#if WITH_TESTS
+	int32 GTransformRoundingDecimals = -1;
+
+	double RoundToDecimals(double Value)
+	{
+		if (GTransformRoundingDecimals < 0)
+		{
+			return Value;
+		}
+		double const Scale = FMath::Pow(10.0, static_cast<double>(GTransformRoundingDecimals));
+		return FMath::RoundToDouble(Value * Scale) / Scale;
+	}
+#endif // WITH_TESTS
+
+
 	FORCEINLINE void FillMatrix4x4FromMatrix3x4(
 		std::array<double, 16>& OutTransform4x4,
 		AdvViz::SDK::dmat3x4 const& Transform3x4)
@@ -150,6 +165,17 @@ namespace
 		OutTransform4x4[13] = 0.0;
 		OutTransform4x4[14] = 0.0;
 		OutTransform4x4[15] = 1.0;
+
+#if WITH_TESTS
+		// Round the values to avoid floating point precision issues when comparing matrices in tests
+		if (GTransformRoundingDecimals >= 0)
+		{
+			for (double& Value : OutTransform4x4)
+			{
+				Value = RoundToDecimals(Value);
+			}
+		}
+#endif // WITH_TESTS
 	}
 
 	bool FillCutoutBoxFromAVizInstance(
@@ -673,6 +699,14 @@ void UITwinClippingPersistence::OnSceneLoaded(bool bSuccess)
 	}
 	bDoesLoadedSceneContainCutouts = bSceneWithNewCutouts;
 }
+
+#if WITH_TESTS
+/*static*/
+void UITwinClippingPersistence::SetTransformRoundingDecimals(int32 NumDecimals)
+{
+	GTransformRoundingDecimals = NumDecimals;
+}
+#endif
 
 bool UITwinClippingPersistence::DoesLoadedSceneContainCutouts() const
 {

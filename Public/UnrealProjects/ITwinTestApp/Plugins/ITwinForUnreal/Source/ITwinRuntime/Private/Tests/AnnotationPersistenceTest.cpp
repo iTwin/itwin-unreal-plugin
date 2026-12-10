@@ -159,7 +159,7 @@ bool FAnnotationPersistenceTestHelper::DoInit(AdvViz::SDK::EITwinEnvironment Env
 	/// Number is being incremented while free port has not been found.
 	static constexpr int DEFAULT_SERVER_PORT = 8100;
 
-	if (!InitServer(FAnnotationPersistenceMockServer::MakeServer(DEFAULT_SERVER_PORT)))
+	if (!InitServer(FAnnotationPersistenceMockServer::MakeServer(DEFAULT_SERVER_PORT), "annotation"))
 	{
 		return false;
 	}
@@ -196,11 +196,12 @@ bool FNUTWaitForAsyncAnnotationSaving::Update()
 {
 	if (!AnnotAsyncCallback || AnnotAsyncCallback->IsDone())
 	{
-		check(FAnnotationPersistenceTestHelper::Instance().PostCondition());
+		FAnnotationPersistenceTestHelper::Instance().Cleanup();
 		return true;
 	}
 	else
 	{
+		AnnotAsyncCallback->LogIfNeeded();
 		return false;
 	}
 }
@@ -216,7 +217,7 @@ IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FAnnotationPersistenceTest, FITwinAutoma
 bool FAnnotationPersistenceTest::RunTest(const FString& /*Parameters*/)
 {
 	FAnnotationPersistenceTestHelper& Helper = FAnnotationPersistenceTestHelper::Instance();
-	if (!Helper.Init())
+	if (!Helper.Init("AnnotationPersistence"))
 	{
 		return false;
 	}

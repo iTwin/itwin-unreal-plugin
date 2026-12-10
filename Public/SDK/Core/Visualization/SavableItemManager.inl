@@ -176,13 +176,17 @@ namespace AdvViz::SDK
 		std::vector<RefID> deletedItemIds;
 		jIn.ids.reserve(removedItems.size());
 		deletedItemIds.reserve(removedItems.size());
+
+		SavableItemJsonHelper<TSavable> const itemFilter;
 		for (auto const& itemPtr : removedItems)
 		{
 			auto item = itemPtr->GetRAutoLock();
 			auto const& itemId = item->GetId();
 			deletedItemIds.push_back(itemId);
-			if (itemId.HasDBIdentifier())
+			if (itemId.HasDBIdentifier() && !itemFilter.ShouldSkip(*item))
+			{
 				jIn.ids.push_back(itemId.GetDBIdentifier());
+			}
 		}
 
 		if (jIn.ids.empty())

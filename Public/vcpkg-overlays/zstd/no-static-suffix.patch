@@ -1,0 +1,11 @@
+--- a/build/cmake/lib/CMakeLists.txt	2026-11-23 23:40:52.000000000 +0100
++++ b/build/cmake/lib/CMakeLists.txt	2026-11-25 10:23:21.697470000 +0100
+@@ -193,7 +193,7 @@
+ 
+ # With MSVC static library needs to be renamed to avoid conflict with import library
+ if (MSVC OR (WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT MINGW))
+-    set(STATIC_LIBRARY_BASE_NAME zstd_static)
++    set(STATIC_LIBRARY_BASE_NAME zstd)
+ else ()
+     set(STATIC_LIBRARY_BASE_NAME zstd)
+ endif ()

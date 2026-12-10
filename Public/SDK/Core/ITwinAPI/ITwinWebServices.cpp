@@ -480,7 +480,8 @@ namespace AdvViz::SDK
 					{
 						// Retry after a delay.
 						float const delayInSeconds = std::max(0.1f, this->retryDelayFactor_ * retryInfo.first);
-						std::string const delayedCallUniqueID = uniqueName_ + requestInfoCopy.ShortName;
+						std::string const delayedCallUniqueID =
+							uniqueName_ + requestInfoCopy.ShortName + request->GetRequestID();
 
 						UniqueDelayedCall(delayedCallUniqueID,
 							[this, isValidRetryLambda = isValidLambda,
@@ -716,7 +717,8 @@ namespace AdvViz::SDK
 							{
 								// Retry after a delay.
 								float const delayInSeconds = std::max(0.1f, this->retryDelayFactor_ * retryInfo.first);
-								std::string const delayedCallUniqueID = uniqueName_ + requestInfoCopy.ShortName;
+								std::string const delayedCallUniqueID =
+									uniqueName_ + requestInfoCopy.ShortName + request->GetRequestID();
 
 								UniqueDelayedCall(delayedCallUniqueID,
 									[this, isValidRetryLambda = isValidLambda,
@@ -2384,7 +2386,7 @@ namespace AdvViz::SDK
 
 	ITwinAPIRequestInfo ITwinWebServices::InfosToQueryIModel(
 		std::string const& iTwinId, std::string const& iModelId, std::string const& changesetId,
-		std::string const& ECSQLQuery, int offset, int count)
+		std::string const& ECSQLQuery, int offset, int count) const
 	{
 		return ITwinAPIRequestInfo{
 			.ShortName		= __func__,

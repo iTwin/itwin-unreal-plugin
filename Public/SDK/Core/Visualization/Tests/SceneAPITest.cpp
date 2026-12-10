@@ -9,6 +9,7 @@
 #include "../Visualization.h"
 #include "../ScenePersistenceAPI.h"
 #include "../SceneAPICameraUtils.h"
+#include <Core/ITwinAPI/ITwinSceneGeoLocation.h>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -1909,4 +1910,29 @@ TEST_CASE("SceneAPI:ViewerAuthoredTimeline")
 	// Leave the global handedness in the state expected by the other SDK tests.
 	ScenePersistenceAPI::SetCameraHandedness(1.);
 	scene->Delete();
+}
+
+TEST_CASE("SceneAPI geo-location round trip")
+{
+	CartographicOrigin const origin{ 48.8566, 2.3522, 35.5 };
+
+	SECTION("CartographicOrigin -> Scene API -> CartographicOrigin")
+	{
+		auto const array = ToSceneAPIGeoLocation(origin);
+		// Scene API order is { latitude, longitude, height }.
+		CHECK(array[0] == origin.latitude);
+		CHECK(array[1] == origin.longitude);
+		CHECK(array[2] == origin.height);
+
+		auto const result = FromSceneAPIGeoLocation(array);
+		CHECK(result.latitude == origin.latitude);
+		CHECK(result.longitude == origin.longitude);
+		CHECK(result.height == origin.height);
+	}
+
+	SECTION("Scene API -> CartographicOrigin -> Scene API")
+	{
+		std::array<double, 3> const array{ -33.8688, 151.2093, 58. };
+		CHECK(ToSceneAPIGeoLocation(FromSceneAPIGeoLocation(array)) == array);
+	}
 }

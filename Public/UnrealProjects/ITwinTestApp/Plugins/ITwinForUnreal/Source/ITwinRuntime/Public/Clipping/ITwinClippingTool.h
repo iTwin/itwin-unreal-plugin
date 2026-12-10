@@ -192,9 +192,6 @@ public:
 	virtual int32 GetEffectIndex(EITwinClippingPrimitiveType EffectType, AdvViz::SDK::RefID const& RefID) const override;
 
 	UFUNCTION()
-	void OnSceneLoaded(bool bSuccess);
-
-	UFUNCTION()
 	void OnItemCreationAbortedInTool(const AITwinInteractiveTool* Tool, bool bTriggeredFromITS);
 
 	UFUNCTION()

@@ -17,6 +17,15 @@ void AITwinAnnotation::DoBuildOnScreenWidget()
 {
 	CreateOnScreenWidgetFromClass<UITwin2DAnnotationWidgetImpl>(
 		TEXT("/Script/UMGEditor.WidgetBlueprint'/ITwinForUnreal/ITwin/Annotations/ITwin2DAnnotationWidget.ITwin2DAnnotationWidget_C'"));
+	if (GetOnScreenWidget())
+	{
+		GetOnScreenWidget()->OnPinButtonPressedEvent.AddDynamic(this, &AITwinAnnotation::HandlePinButtonPressed);
+	}
+}
+
+void AITwinAnnotation::HandlePinButtonPressed()
+{
+	OnPinButtonPressedEvent.Broadcast(this->id);
 }
 
 AdvViz::SDK::AnnotationPtr AITwinAnnotation::GetAVizAnnotation() const

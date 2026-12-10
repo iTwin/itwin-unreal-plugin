@@ -1132,6 +1132,17 @@ private:
 using TestObserverPtr = std::shared_ptr<ITwinTestWebServicesObserver>;
 
 
+void FITwinIOAsyncCallback::LogIfNeeded()
+{
+	double CurrentTime = FPlatformTime::Seconds();
+	if (CurrentTime - LastLogTime > 10.0) // Log at most once every 10 seconds
+	{
+		BE_LOGI("http", "[" << NameForLogging << "] NumRequestsStarted: " << NumRequestsStarted
+			<< ", NumRequestsDone: " << NumRequestsDone);
+		LastLogTime = CurrentTime;
+	}
+}
+
 FITwinAPITestHelperBase::FITwinAPITestHelperBase()
 {
 }
@@ -1141,23 +1152,27 @@ FITwinAPITestHelperBase::~FITwinAPITestHelperBase()
 
 }
 
-bool FITwinAPITestHelperBase::InitServer(MockServerPtr Server)
+bool FITwinAPITestHelperBase::InitServer(MockServerPtr Server, std::string const& InServerShortname)
 {
 	MockServer = std::move(Server);
+	ServerShortname = InServerShortname;
 	if (!ensureMsgf(MockServer && MockServer->isRunning(), TEXT("Mock Server not started!")))
 	{
+		BE_LOGE("http", "Failed to start MockServer " << ServerShortname);
 		return false;
 	}
-	BE_LOGI("http", "Started MockServer on port " << MockServer->getPort());
+	BE_LOGI("http", "Started MockServer (" << ServerShortname << ") on port " << MockServer->getPort());
 	return true;
 }
 
-bool FITwinAPITestHelperBase::Init(AdvViz::SDK::EITwinEnvironment Env /*= EITwinEnvironment::Prod*/)
+bool FITwinAPITestHelperBase::Init(std::string const& InTestShortname,
+								   AdvViz::SDK::EITwinEnvironment Env /*= EITwinEnvironment::Prod*/)
 {
 	if (bInitDone)
 		return true;
 
 	AsyncCallback = std::make_shared<FITwinIOAsyncCallback>();
+	AsyncCallback->NameForLogging = InTestShortname;
 
 	if (!DoInit(Env))
 	{
@@ -1178,9 +1193,18 @@ bool FITwinAPITestHelperBase::Init(AdvViz::SDK::EITwinEnvironment Env /*= EITwin
 
 void FITwinAPITestHelperBase::Cleanup()
 {
+	if (bInitDone)
+	{
+		// Check post-condition before resetting the mock server (as the default
+		// implementation of PostCondition just checks the mock server's post condition).
+		if (!ensure(PostCondition()))
+		{
+			BE_LOGE("http", "Test post-condition not met");
+		}
+	}
 	if (MockServer)
 	{
-		BE_LOGI("http", "Stopping MockServer on port " << MockServer->getPort());
+		BE_LOGI("http", "Stopping MockServer (" << ServerShortname << ") on port " << MockServer->getPort());
 	}
 	MockServer.reset();
 
@@ -1243,11 +1267,19 @@ extern UNREALED_API class UEditorEngine* GEditor;
 
 /*static*/ UWorld* FITwinAPITestHelperBase::GetTestWorld()
 {
+	UWorld* World = nullptr;
 #if WITH_EDITOR
-	return GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
 #else
-	return AutomationCommon::GetAnyGameWorld();
+	World = AutomationCommon::GetAnyGameWorld();
 #endif
+	if (World && !World->AreActorsInitialized())
+	{
+		// Initialize actors for play, so that delegates bound to actors can work.
+		FURL URL;
+		World->InitializeActorsForPlay(URL);
+	}
+	return World;
 }
 
 
@@ -1284,7 +1316,7 @@ bool FITwinAPITestHelper::DoInit(AdvViz::SDK::EITwinEnvironment Env)
 	/// Number is being incremented while free port has not been found.
 	static constexpr int DEFAULT_SERVER_PORT = 8080;
 
-	if (!InitServer(FITwinMockServer::MakeServer(DEFAULT_SERVER_PORT)))
+	if (!InitServer(FITwinMockServer::MakeServer(DEFAULT_SERVER_PORT), "web-services"))
 	{
 		return false;
 	}
@@ -1335,6 +1367,7 @@ bool FNUTWaitForMockServerResponse::Update()
 		}
 		return false;
 	}
+	FITwinAPITestHelper::Instance().Cleanup();
 	return true;
 }
 
@@ -1346,7 +1379,7 @@ IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FITwinWebServicesRequestTest, FITwinAuto
 bool FITwinWebServicesRequestTest::RunTest(const FString& /*Parameters*/)
 {
 	FITwinAPITestHelper& Helper = FITwinAPITestHelper::Instance();
-	if (!Helper.Init())
+	if (!Helper.Init("WebServicesRequest"))
 	{
 		return false;
 	}

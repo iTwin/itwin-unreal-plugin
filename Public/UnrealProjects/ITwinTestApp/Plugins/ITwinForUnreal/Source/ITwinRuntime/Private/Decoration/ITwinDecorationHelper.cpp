@@ -437,6 +437,9 @@ public:
 
 	bool UseGCSForLinks() const { return bUseGCSForLinks; }
 
+	void FillCameraLink(std::shared_ptr<AdvViz::SDK::ILink>& CameraLink, const FTransform& CameraTransform) const;
+	FTransform GetCameraTransformFromLink(std::shared_ptr<AdvViz::SDK::ILink> const& CameraLink) const;
+
 	// Ask confirmation if the task is taking too long - return true if the user confirmed the abortion.
 	bool ShouldAbort();
 
@@ -444,8 +447,6 @@ public:
 	size_t LoadSplinesLinkedToModel(ITwin::ModelLink const& Key, FITwinTilesetAccess& TilesetAccess);
 	void LoadPopulationsInGame(bool bHasLoadedPopulations);
 	void CreateOrRefreshPopulationInGame(FString const& assetPath, AdvViz::SDK::RefID const& groupId);
-
-	void VisitSplinesWaitingForLinkedModels(const TFunction<void(const AdvViz::SDK::ISpline&)>& Visitor) const;
 
 private:
 	void AsyncLoadScene();
@@ -503,7 +504,15 @@ public:
 	// Pending geo-location to set (postponed until the scene is loaded, as GCS must be initialized
 	// *after* the scene tags are retrieved, for compatibility with scenes created before the
 	// ENGAGE tag, typically).
-	std::optional<FVector> PendingLatLongHeight = std::nullopt;
+	std::optional<FITwinCartographicLocation> PendingLocation = std::nullopt;
+
+	// Some operations require to fetch an authorization token first.
+	enum class EOperationUponAuth : uint8
+	{
+		Load
+	};
+	std::optional<EOperationUponAuth> PendingOperation = std::nullopt;
+
 private:
 	bool bPopulationEnabled = false;
 	bool bMaterialEditionEnabled = false;
@@ -1563,29 +1572,6 @@ void AITwinDecorationHelper::FImpl::LoadSplinesInGame(bool bHasLoadedSplines)
 	Owner.OnSplinesLoaded.Broadcast(true);
 }
 
-void AITwinDecorationHelper::FImpl::VisitSplinesWaitingForLinkedModels(const TFunction<void(const AdvViz::SDK::ISpline&)>& Visitor) const
-{
-	auto const& splinesManager(DecorationIO->splinesManager);
-	if (!splinesManager)
-		return;
-
-	const UWorld* World = Owner.GetWorld();
-	for (auto const& SplinePtr : splinesManager->GetSplines())
-	{
-		AITwinSplineTool::TilesetAccessArray LinkedTilesets;
-
-		// Splines linked to specific models can be loaded now, but only if the corresponding 3D tilesets are
-		// have all been created (in general, it won't be the case...)
-		ITwin::GetLinkedTilesets(LinkedTilesets, SplinePtr, World);
-		auto AdvVizSpline = SplinePtr->GetRAutoLock();
-		if (LinkedTilesets.Num() < (int32)AdvVizSpline->GetLinkedModels().size())
-		{
-			// This spline will be loaded later, once all linked tilesets are ready.
-			Visitor(*AdvVizSpline);
-		}
-	}
-}
-
 void AITwinDecorationHelper::FImpl::LoadAnnotationsInGame(bool bHasLoadedAnnoations)
 {
 	checkSlow(IsInGameThread());
@@ -1705,8 +1691,20 @@ std::optional<bool> AITwinDecorationHelper::QuerySceneThumbnailOnServer(FString 
 
 void AITwinDecorationHelper::LoadScene()
 {
-	if (!ensure(Impl->HasITwinID()))
+	if (!Impl->HasITwinID())
 	{
+		BE_LOGE("ITwinDecoration", "Loaded iTwin Id is required to load scene");
+		return;
+	}
+	if (Impl->PendingOperation)
+	{
+		BE_LOGW("ITwinAPI", "A load operation is already pending - cannot stack loads");
+		return;
+	}
+	if (CheckAuthorizationStatus() != AdvViz::SDK::EITwinAuthStatus::Success)
+	{
+		// No authorization yet: postpone the actual loading (see UpdateOnSuccessfulAuthorization)
+		Impl->PendingOperation = FImpl::EOperationUponAuth::Load;
 		return;
 	}
 
@@ -1724,6 +1722,29 @@ void AITwinDecorationHelper::LoadScene()
 	// This will start the asynchronous loading of materials, populations...
 	Impl->StartLoadingDecoration(GetWorld());
 }
+
+void AITwinDecorationHelper::UpdateOnSuccessfulAuthorization()
+{
+	auto const PendingOp = Impl->PendingOperation;
+	Impl->PendingOperation.reset();
+
+	if (PendingOp)
+	{
+		switch (*PendingOp)
+		{
+		case FImpl::EOperationUponAuth::Load:
+			LoadScene();
+			break;
+		BE_NO_UNCOVERED_ENUM_ASSERT_AND_BREAK;
+		}
+	}
+}
+
+const TCHAR* AITwinDecorationHelper::GetObserverName() const
+{
+	return TEXT("ITwinDecorationHelper");
+}
+
 
 FString AITwinDecorationHelper::GetContentRootPath() const
 {
@@ -2023,12 +2044,12 @@ void AITwinDecorationHelper::FImpl::OnSceneLoad_GameThread(bool bSuccess)
 		// For scenes created outside of ENGAGE, we will rely on the creation date (less accurate...)
 		this->bUseGCSForLinks = ensure(DecorationIO) && DecorationIO->UseGCSForCameras();
 	}
-	if (PendingLatLongHeight)
+	if (PendingLocation)
 	{
-		// If we have a pending LatLongHeight, apply it now that the scene has been loaded.
+		// If we have a pending Location, apply it now that the scene has been loaded.
 		if (DecorationIO)
-			DecorationIO->SetDecoGeoreference(*PendingLatLongHeight);
-		PendingLatLongHeight.reset();
+			DecorationIO->SetDecoGeoreference(*PendingLocation);
+		PendingLocation.reset();
 	}
 	// The atmosphere must be updated *before* the manager, or else the handling of geo-location could
 	// make use overwrite the atmosphere settings just read! This is a quick fix for ADO#2139590, which was a
@@ -2354,11 +2375,6 @@ AdvViz::SDK::RefID AITwinDecorationHelper::AddNewCustomInstancesGroup(const std:
 	return gp->GetId();
 }
 
-void AITwinDecorationHelper::VisitSplinesWaitingForLinkedModels(const TFunction<void(const AdvViz::SDK::ISpline&)>& Visitor) const
-{
-	Impl->VisitSplinesWaitingForLinkedModels(Visitor);
-}
-
 int32 AITwinDecorationHelper::GetPopulationInstanceCount(FString assetPath, const AdvViz::SDK::RefID& groupId) const
 {
 	return Impl->DecorationIO->instancesManager_->GetInstanceCountByObjectRef(ITwin::ConvertToStdString(assetPath), groupId);
@@ -2569,6 +2585,28 @@ namespace
 	}
 }
 
+void AITwinDecorationHelper::FImpl::FillCameraLink(std::shared_ptr<AdvViz::SDK::ILink>& CameraLink, const FTransform& CameraTransform) const
+{
+	ITwinSceneInfo si;
+	si.Offset = CameraTransform;
+	si.Fov = UITwinUtilityLibrary::GetCameraFOV();                 // degrees
+	si.AspectRatio = UITwinUtilityLibrary::GetViewportAspectRatio();
+	ITwin::SceneToLink(si, CameraLink, UseGCSForLinks());
+}
+
+FTransform AITwinDecorationHelper::FImpl::GetCameraTransformFromLink(std::shared_ptr<AdvViz::SDK::ILink> const& CameraLink) const
+{
+	if (!CameraLink)
+		return FTransform::Identity;
+
+	auto si = ITwin::LinkToSceneInfo(*CameraLink, UseGCSForLinks());
+	if (si.Offset)
+	{
+		return *si.Offset;
+	}
+	return FTransform::Identity;
+}
+
 void AITwinDecorationHelper::FImpl::PreSaveCameras()
 {
 	using namespace AdvViz::SDK;
@@ -2579,46 +2617,40 @@ void AITwinDecorationHelper::FImpl::PreSaveCameras()
 	auto MainCameraTransform = Owner.GetMainCameraTransform();
 	if (MainCameraTransform)
 	{
-		ITwinSceneInfo si;
-		si.Offset = *MainCameraTransform;
-		si.Fov = UITwinUtilityLibrary::GetCameraFOV(); // degrees
-		si.AspectRatio = UITwinUtilityLibrary::GetViewportAspectRatio();
-		auto clink = FindCameraLinkByRef(*DecorationIO->scene, MAIN_CAMERA_REF);
-		if (!clink)
+		auto CamLink = FindCameraLinkByRef(*DecorationIO->scene, MAIN_CAMERA_REF);
+		if (!CamLink)
 		{
-			clink = DecorationIO->scene->MakeLink();
-			DecorationIO->scene->AddLink(clink);
-			clink->SetType("camera");
-			clink->SetRef(MAIN_CAMERA_REF);
+			CamLink = DecorationIO->scene->MakeLink();
+			DecorationIO->scene->AddLink(CamLink);
+			CamLink->SetType("camera");
+			CamLink->SetRef(MAIN_CAMERA_REF);
 		}
-		ITwin::SceneToLink(si, clink, UseGCSForLinks());
+		FillCameraLink(CamLink, *MainCameraTransform);
 		// For now, there is no need to generate a thumbnail for the main camera (we don't need it in Engage,
 		// nor does the itwin-viewer when loading a scene: they recompute it from their own renderer).
-		//Owner.TriggerCameraThumbnailUpdate(clink);
+		//Owner.TriggerCameraThumbnailUpdate(CamLink);
 	}
 	TArray<AActor*> PlayerStarts;
 	UGameplayStatics::GetAllActorsOfClass(Owner.GetWorld(), APlayerStart::StaticClass(), PlayerStarts);
 	if (!PlayerStarts.IsEmpty())
 	{
-		ITwinSceneInfo si;
-		si.Offset = PlayerStarts[0]->GetActorTransform();
-		si.Fov = UITwinUtilityLibrary::GetCameraFOV(); // degrees
-		si.AspectRatio = UITwinUtilityLibrary::GetViewportAspectRatio();
-		auto clink = FindCameraLinkByRef(*DecorationIO->scene, HOME_CAMERA_REF);
-		if (!clink)
+		auto CamLink = FindCameraLinkByRef(*DecorationIO->scene, HOME_CAMERA_REF);
+		if (!CamLink)
 		{
-			clink = DecorationIO->scene->MakeLink();
-			DecorationIO->scene->AddLink(clink);
-			clink->SetType("camera");
-			clink->SetRef(HOME_CAMERA_REF);
-			ITwin::SceneToLink(si, clink, UseGCSForLinks()); //save only if not exist ( otherwise it is already set )
-			Owner.TriggerCameraThumbnailUpdate(clink);
+			CamLink = DecorationIO->scene->MakeLink();
+			DecorationIO->scene->AddLink(CamLink);
+			CamLink->SetType("camera");
+			CamLink->SetRef(HOME_CAMERA_REF);
+
+			// Save only if not exist (otherwise it is already set)
+			FillCameraLink(CamLink, PlayerStarts[0]->GetActorTransform());
+			Owner.TriggerCameraThumbnailUpdate(CamLink);
 		}
 		else if (!this->bHasSceneThumbnail)
 		{
 			// if the home camera already exists, but was saved before thumbnail upload was implemented,
 			// generate the thumbnail now.
-			Owner.TriggerCameraThumbnailUpdate(clink);
+			Owner.TriggerCameraThumbnailUpdate(CamLink);
 			// Consider that the upload will succeed, to avoid re-triggering it on next save (which is
 			// a bit disturbing because the view will quickly change to the home camera, then back
 			// to the main camera).
@@ -2714,24 +2746,29 @@ bool AITwinDecorationHelper::IsSaveLocked() const
 	return !Impl->saveLocker.expired();
 }
 
+void AITwinDecorationHelper::FillCameraLink(std::shared_ptr<AdvViz::SDK::ILink>& CameraLink, const FTransform& CameraTransform) const
+{
+	Impl->FillCameraLink(CameraLink, CameraTransform);
+}
+
+FTransform AITwinDecorationHelper::GetCameraTransformFromLink(std::shared_ptr<AdvViz::SDK::ILink> const& CameraLink) const
+{
+	return Impl->GetCameraTransformFromLink(CameraLink);
+}
+
 void AITwinDecorationHelper::SetHomeCamera(const FTransform& ft)
 {
-	ITwinSceneInfo si;
-	si.Offset = ft;
-	// Lens settings: only meaningful when the view is (re-)recorded from Unreal.
-	si.Fov = UITwinUtilityLibrary::GetCameraFOV();                 // degrees
-	si.AspectRatio = UITwinUtilityLibrary::GetViewportAspectRatio();
-	auto clink = FindCameraLinkByRef(*Impl->DecorationIO->scene, AdvViz::SDK::HOME_CAMERA_REF);
-	if (!clink)
+	auto CamLink = FindCameraLinkByRef(*Impl->DecorationIO->scene, AdvViz::SDK::HOME_CAMERA_REF);
+	if (!CamLink)
 	{
-		clink = Impl->DecorationIO->scene->MakeLink();
-		Impl->DecorationIO->scene->AddLink(clink);
-		clink->SetType("camera");
-		clink->SetRef(AdvViz::SDK::HOME_CAMERA_REF);
+		CamLink = Impl->DecorationIO->scene->MakeLink();
+		Impl->DecorationIO->scene->AddLink(CamLink);
+		CamLink->SetType("camera");
+		CamLink->SetRef(AdvViz::SDK::HOME_CAMERA_REF);
 	}
-	ITwin::SceneToLink(si, clink, UseGCSForLinks());
+	FillCameraLink(CamLink, ft);
 
-	TriggerCameraThumbnailUpdate(clink);
+	TriggerCameraThumbnailUpdate(CamLink);
 }
 
 FTransform AITwinDecorationHelper::GetHomeCamera() const
@@ -2933,17 +2970,17 @@ void AITwinDecorationHelper::ConnectPopulationToolToPopulationManager(AITwinPopu
 	populationTool->SetPopulationManager(Impl->DecorationIO->GetPopulationManager());
 }
 
-void AITwinDecorationHelper::SetDecoGeoreference(const FVector& latLongHeight)
+void AITwinDecorationHelper::SetDecoGeoreference(const FITwinCartographicLocation& Location)
 {
 	if (Impl->AllowInitGCS())
 	{
 		if (Impl->DecorationIO)
-			Impl->DecorationIO->SetDecoGeoreference(latLongHeight);
+			Impl->DecorationIO->SetDecoGeoreference(Location);
 	}
 	else
 	{
 		// If no scene is loaded yet, we can still set the georeference for the next scene to be loaded.
-		Impl->PendingLatLongHeight = latLongHeight;
+		Impl->PendingLocation = Location;
 	}
 }
 

@@ -22,7 +22,7 @@
 TSharedPtr<FITwinGeolocation> FITwinGeolocation::Instance;
 
 /*static*/
-std::function<FVector(bool& bRequestInProgress, bool& bHasRelevantElevation)> FITwinGeolocation::GetDefaultGeoRefFct;
+std::function<FITwinCartographicLocation(bool& bRequestInProgress)> FITwinGeolocation::GetDefaultGeoRefFct;
 
 void FITwinGeolocation::CheckInit(UWorld& World)
 {
@@ -58,22 +58,12 @@ void FITwinGeolocation::CheckInit(UWorld& World)
 		if (GetDefaultGeoRefFct)
 		{
 			bool bDefaultGeoRefInProgress = false;
-			bool bHasRelevantElevation = false;
-			FVector VLongLat = GetDefaultGeoRefFct(bDefaultGeoRefInProgress, bHasRelevantElevation);
+			FITwinCartographicLocation DefaultLocation = GetDefaultGeoRefFct(bDefaultGeoRefInProgress);
 			ensureMsgf(!bDefaultGeoRefInProgress, TEXT("iTwin geo-ref request still in progress"));
-			if (VLongLat.X != 0. || VLongLat.Y != 0.)
+			if (DefaultLocation.Longitude != 0. || DefaultLocation.Latitude != 0.)
 			{
+				SetCartographicLocation(World, DefaultLocation);
 				bCanBypassCurrentLocation = true;
-				bNeedElevationEvaluation = !bHasRelevantElevation;
-				GeoReference->SetOriginPlacement(EOriginPlacement::CartographicOrigin);
-				GeoReference->SetOriginLongitudeLatitudeHeight(VLongLat);
-				// update decoration geo-reference
-				AITwinDecorationHelper* DecoHelper = Cast<AITwinDecorationHelper>(UGameplayStatics::GetActorOfClass(&World, AITwinDecorationHelper::StaticClass()));
-				if (DecoHelper)
-				{
-					FVector latLongHeight(VLongLat.Y, VLongLat.X, VLongLat.Z);
-					DecoHelper->SetDecoGeoreference(latLongHeight);
-				}
 			}
 		}
 	}
@@ -121,8 +111,7 @@ void FITwinGeolocation::CheckInit(UWorld& World)
 	if (GetDefaultGeoRefFct)
 	{
 		bool bDefaultGeoRefInProgress = false;
-		bool bHasRelevantElevation = false;
-		FVector VLongLat = GetDefaultGeoRefFct(bDefaultGeoRefInProgress, bHasRelevantElevation);
+		auto DefaultLoc = GetDefaultGeoRefFct(bDefaultGeoRefInProgress);
 		return bDefaultGeoRefInProgress;
 	}
 	else
@@ -131,7 +120,30 @@ void FITwinGeolocation::CheckInit(UWorld& World)
 	}
 }
 
-/*static*/ bool FITwinGeolocation::IsInitialized()
+/*static*/ bool FITwinGeolocation::FITwinGeolocation::IsInitialized()
 {
 	return Instance.IsValid();
+}
+
+void FITwinGeolocation::SetCartographicLocation(const UWorld& World, const FITwinCartographicLocation& Location)
+{
+	if (!ensure(GeoReference.IsValid()))
+	{
+		return;
+	}
+
+	GeoReference->SetOriginPlacement(EOriginPlacement::CartographicOrigin);
+	GeoReference->SetOriginLongitudeLatitudeHeight(FVector(
+		Location.Longitude,
+		Location.Latitude,
+		Location.Height.value_or(0.0)));
+	bNeedElevationEvaluation = !Location.Height.has_value();
+
+	// Update decoration geo-reference transform accordingly.
+	AITwinDecorationHelper* DecoHelper = Cast<AITwinDecorationHelper>(
+		UGameplayStatics::GetActorOfClass(&World, AITwinDecorationHelper::StaticClass()));
+	if (DecoHelper)
+	{
+		DecoHelper->SetDecoGeoreference(Location);
+	}
 }

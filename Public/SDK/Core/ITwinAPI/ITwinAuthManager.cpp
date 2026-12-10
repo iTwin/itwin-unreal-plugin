@@ -21,9 +21,9 @@
 #include <Core/Network/HttpRequest.h>
 #include <Core/Network/IHttpRouter.h>
 #include <Core/Tools/DelayedCall.h>
+#include <Core/Tools/SecureRandom.h>
 
 #include "../Singleton/singleton.h"
-#include <random>
 
 
 namespace AdvViz::SDK
@@ -563,28 +563,40 @@ namespace AdvViz::SDK
 		return customIMSBaseUrl_.value_or(Credentials::GetITwinIMSRootUrl(env_));
 	}
 
-	void ITwinAuthManager::AddObserver(ITwinAuthObserver* observer)
+	void ITwinAuthManager::AddObserver(ITwinAuthObserver* observer, AtomicBoolPtr const& observerValidity)
 	{
+		if (!observer || !observerValidity || !observerValidity->load())
+		{
+			BE_ISSUE("Invalid observer or validity pointer");
+			return;
+		}
 		Lock lock(mutex_);
-		auto it = std::find(observers_.begin(), observers_.end(), observer);
+		auto it = std::find_if(observers_.begin(), observers_.end(), [observer](ObserverEntry const& entry) {
+			return entry.rawPtr_ == observer;
+		});
 		if (it == observers_.end())
 		{
-			observers_.push_back(observer);
+			observers_.push_back({ observer, observerValidity });
 		}
 	}
 
 	void ITwinAuthManager::RemoveObserver(ITwinAuthObserver* observer)
 	{
 		Lock lock(mutex_);
-		std::erase(observers_, observer);
+		std::erase_if(observers_, [observer](ObserverEntry const& entry) {
+			return entry.rawPtr_ == observer;
+		});
 	}
 
 	void ITwinAuthManager::NotifyResult(bool bSuccess, std::string const& strError)
 	{
 		Lock lock(mutex_);
-		for (auto* observer : this->observers_)
+		for (auto const& entry : this->observers_)
 		{
-			observer->OnAuthorizationDone(bSuccess, strError);
+			if (entry.rawPtr_ && *entry.validity_)
+			{
+				entry.rawPtr_->OnAuthorizationDone(bSuccess, strError);
+			}
 		}
 	}
 
@@ -602,23 +614,25 @@ namespace AdvViz::SDK
 
 	namespace
 	{
-		std::string GenerateRandomCharacters(size_t amountOfCharacters)
+		// 256 bits of entropy for the 'state' parameter (>= 128 bits required).
+		constexpr size_t StateNbRandomBytes = 32;
+		// 512 bits of entropy for the PKCE verifier: 86 base64url characters, within the 43..128
+		// range required by RFC 7636, and only made of unreserved characters.
+		constexpr size_t VerifierNbRandomBytes = 64;
+
+		/// Compares two strings without leaking the position of the first difference.
+		bool ConstantTimeEquals(std::string const& a, std::string const& b)
 		{
-			const char* Values = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-			constexpr size_t nbValues = sizeof(Values);
-			std::string result;
-			result.reserve(amountOfCharacters);
-
-			std::mt19937 rng;
-
-			const std::time_t curTime = std::chrono::system_clock::to_time_t(
-				std::chrono::system_clock::now());
-			rng.seed((int)curTime);
-			for (size_t i = 0; i < amountOfCharacters; ++i)
+			if (a.size() != b.size())
 			{
-				result.append(1u, Values[rng() % nbValues]);
+				return false;
 			}
-			return result;
+			unsigned char diff = 0;
+			for (size_t i = 0; i < a.size(); ++i)
+			{
+				diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+			}
+			return diff == 0;
 		}
 	}
 
@@ -833,9 +847,8 @@ namespace AdvViz::SDK
 
 		BE_ASSERT(!IsAuthorizationInProgress(), "Authorization process already in progress...");
 
-		const std::string state = GenerateRandomCharacters(10);
-		const std::string verifier = GenerateRandomCharacters(128);
-
+		// Try to reload a cached authorization token first (it may be invalid or expired, in which
+		// case we will restart the authorization process).
 		const bool bHasLoadedRefreshTok = TryLoadRefreshToken();
 		if (bHasLoadedRefreshTok && HasAccessToken())
 		{
@@ -843,6 +856,19 @@ namespace AdvViz::SDK
 			this->NotifyResult(true, {});
 			return EITwinAuthStatus::Success;
 		}
+
+		// Independent calls to the OS CSPRNG: no seed, no shared state between the two values.
+		auto const optState = Tools::GenerateSecureToken(StateNbRandomBytes);
+		auto const optVerifier = Tools::GenerateSecureToken(VerifierNbRandomBytes);
+		if (!optState || !optVerifier)
+		{
+			std::string const Error = "Could not generate secure random values for the authorization request.";
+			BE_LOGE("ITwinAPI", Error);
+			this->NotifyResult(false, Error);
+			return EITwinAuthStatus::Failed;
+		}
+		const std::string state = *optState;
+		const std::string verifier = *optVerifier;
 
 		if (!httpRouter_)
 		{
@@ -855,8 +881,9 @@ namespace AdvViz::SDK
 			return EITwinAuthStatus::Failed;
 		}
 		auto routeHandle = httpRouter_->MakeRouteHandler();
-		httpRouter_->BindRoute(routeHandle,
-			Credentials::GetRedirectUriPort(),
+		int const redirectPort = Credentials::GetRedirectUriPort();
+		const bool bBound = httpRouter_->BindRoute(routeHandle,
+			redirectPort,
 			Credentials::RedirectUriEndpoint,
 			EVerb::Get,
 			[=, this, httpRouter = this->httpRouter_, IsValidRequestHandler = this->stillValid_]
@@ -870,7 +897,7 @@ namespace AdvViz::SDK
 				return Unbind; // this manager is gone: release the route
 			}
 			if (queryParams.contains("code")
-				&& queryParams.contains("state") && queryParams.at("state") == state)
+				&& queryParams.contains("state") && ConstantTimeEquals(queryParams.at("state"), state))
 			{
 				ProcessTokenRequest(verifier, queryParams.at("code"),
 					HasRefreshToken() ? ETokenMode::Refresh : ETokenMode::Standard);
@@ -904,6 +931,24 @@ namespace AdvViz::SDK
 			BE_LOGW("ITwinAPI", "Ignoring unexpected request on the authorization callback endpoint");
 			return KeepBound;
 		});
+
+		if (!bBound || !routeHandle || !routeHandle->IsValid())
+		{
+			// The loopback listener could not be started (typically the port is already in use,
+			// possibly by another application trying to intercept the redirect): never start the
+			// authorization in this case.
+			httpRouter_->UnbindRoute(routeHandle);
+			{
+				Lock lock(mutex_);
+				routeHandle_.reset();
+			}
+			std::string const Error = fmt::format(
+				"Could not listen on port {} for the authorization redirect (is it already in use?)",
+				redirectPort);
+			BE_LOGE("ITwinAPI", Error);
+			this->NotifyResult(false, Error);
+			return EITwinAuthStatus::Failed;
+		}
 
 		{
 			Lock lock(mutex_);

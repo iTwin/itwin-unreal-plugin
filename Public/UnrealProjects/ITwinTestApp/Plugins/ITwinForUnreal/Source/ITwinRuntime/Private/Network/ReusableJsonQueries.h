@@ -114,9 +114,7 @@ public:
 	FReusableJsonQueries(UObject const& Owner, FString const& RemoteUrl,
 		FAllocateRequest const& AllocateRequest, uint8_t const SimultaneousRequestsAllowed,
 		FCheckRequest const& CheckRequest, ITwinHttp::FMutex& Mutex,
-		TCHAR const* const InSavedFolderForReplay, int const InRecorderSessionIndex,
-		TCHAR const* const InSimulateFromFolder, std::function<FString()> const& GetBearerToken,
-		std::function<bool()> const& FreezeNextBatches);
+		std::function<FString()> const& GetBearerToken, std::function<bool()> const& FreezeNextBatches);
 
 	void ChangeRemoteUrl(FString const& NewRemoteUrl);
 	[[nodiscard]] FString JoinToBaseUrl(FUrlSubpath const& UrlSubpath);

@@ -21,6 +21,7 @@ vcpkg_from_github(
         0052-fix-disable-unstable-swscale-link.patch
         0053-upstream-cve-fixes.patch # Bentley/AdvViz: FFmpeg master fixes (after n9.0.2) for CVE-2026-125181..125269; drop when upgrading past them
         0054-upstream-cve-fixes-2.patch # Bentley/AdvViz: more FFmpeg master fixes (after n9.0.2): encode frame size check, HEVC tile counts, vulkan, oapv, v4l2, aribcaption; drop when upgrading past them
+                0055-upstream-cve-fixes-3.patch # Bentley/AdvViz: FFmpeg release/9.0 (9.0.3) fixes for CVE-2026-135706..135743 (deband, dynaudnorm, wavenc, rtmppkt, deflicker, tmidequalizer, signalstats, readeia608, zmq, modplug, oggenc, imf_cpl); drop when upgrading to 9.0.3+
 )
 
 if(SOURCE_PATH MATCHES " ")

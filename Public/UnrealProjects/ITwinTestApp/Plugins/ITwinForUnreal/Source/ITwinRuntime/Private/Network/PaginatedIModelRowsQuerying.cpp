@@ -277,9 +277,15 @@ bool FPaginatedIModelRowsQueries::QueryNextPage()
 			BE_LOGI("ITwinAPI", Description << ": queries cancelled.");
 			return false;
 		}
+		auto const* WebServices = IModel.GetWebServices();
+		if (!ensure(WebServices))
+		{
+			BE_LOGE("ITwinAPI", Description << ": queries failed because WebServices is null.");
+			return false;
+		}
 		NumPageInProgress++;
 		RequestInfo = std::make_shared<AdvViz::SDK::ITwinAPIRequestInfo>(
-			IModel.GetMutableWebServices()->InfosToQueryIModel(
+			WebServices->InfosToQueryIModel(
 				IModel.ITwinId, IModel.IModelId, IModel.ResolvedChangesetId,
 				bQueryTableCount ? ECSQLQueryCount : ECSQLQueryString, QueryRowStart, QueryRowCount));
 		if (!bQueryTableCount)

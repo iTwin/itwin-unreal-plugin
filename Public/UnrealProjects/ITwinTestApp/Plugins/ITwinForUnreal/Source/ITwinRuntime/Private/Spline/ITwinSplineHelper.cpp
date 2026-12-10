@@ -45,6 +45,21 @@
 #define CHECK_NUMBER_OF_SPLINE_MESH_COMPONENTS() \
 	BE_ASSERT(CheckSplineMeshComponents(), "Wrong number of spline mesh components")
 
+namespace ITwin
+{
+	void AppendSplineHelpers(TArray<const AActor*>& OutActors, const UWorld* World,
+		std::optional<EITwinSplineUsage> const& RestrictToUsage/* = std::nullopt*/)
+	{
+		for (TActorIterator<AITwinSplineHelper> SplineIter(World); SplineIter; ++SplineIter)
+		{
+			if (!RestrictToUsage.has_value() || RestrictToUsage.value() == (*SplineIter)->GetUsage())
+			{
+				OutActors.Push(*SplineIter);
+			}
+		}
+	}
+}
+
 namespace ITwinSpline
 {
 	AdvViz::SDK::ESplineTangentMode UEToAViz(const EITwinTangentMode sdkMode)
@@ -894,18 +909,39 @@ void AITwinSplineHelper::FImpl::SetLocationAtSplinePoint(int32 pointIndex, const
 	}
 	else if (TangentMode == EITwinTangentMode::Smooth)
 	{
-		FVector prevPrevPos = SplineComp.GetLocationAtSplinePoint(
-			ITwinSpline::GetPrevIndex(prevPointIndex, numPoints, isLoop), SPL_LOCAL);
-		FVector nextNextPos = SplineComp.GetLocationAtSplinePoint(
-			ITwinSpline::GetNextIndex(nextPointIndex, numPoints, isLoop), SPL_LOCAL);
+		int prevPrevPointIndex = ITwinSpline::GetPrevIndex(prevPointIndex, numPoints, isLoop);
+		int nextNextPointIndex = ITwinSpline::GetNextIndex(nextPointIndex, numPoints, isLoop);
 
 		if (prevPointIndex != pointIndex)// && SplineComp.GetSplinePointType(prevPointIndex) != ESplinePointType::CurveCustomTangent)
-			UpdateTangentAuto(prevPointIndex, prevPos, prevPrevPos, pos);
-		UpdateTangentAuto(pointIndex, pos, prevPos, nextPos);
-		if (nextPointIndex != pointIndex)// && SplineComp.GetSplinePointType(nextPointIndex) != ESplinePointType::CurveCustomTangent)
-			UpdateTangentAuto(nextPointIndex, nextPos, pos, nextNextPos);
-	}
+		{
+			if (prevPrevPointIndex != prevPointIndex)
+			{
+				FVector prevPrevPos = SplineComp.GetLocationAtSplinePoint(prevPrevPointIndex, SPL_LOCAL);
+				UpdateTangentAuto(prevPointIndex, prevPos, prevPrevPos, pos);
+			}
+			else
+				UpdateTangent(prevPointIndex, (pos - prevPos), (pos - prevPos).Length());
+			if (nextPointIndex != pointIndex)
+			{
+				UpdateTangentAuto(pointIndex, pos, prevPos, nextPos);
+			}
+			else
+				UpdateTangent(pointIndex, (pos - prevPos), (pos - prevPos).Length());
+		}
+		if (nextPointIndex != pointIndex)// && SplineComp.GetSplinePointType(nextPointIndex) != ESplinePointType::CurveCustomTangent)	
+		{
+			if (nextNextPointIndex != nextPointIndex)
+			{
+				FVector nextNextPos = SplineComp.GetLocationAtSplinePoint(nextNextPointIndex, SPL_LOCAL);
+				UpdateTangentAuto(nextPointIndex, nextPos, pos, nextNextPos);
+			}
+			else
+				UpdateTangent(nextPointIndex, (nextPos - pos), (nextPos - pos).Length());
 
+			if (prevPointIndex == pointIndex)
+				UpdateTangent(pointIndex, (nextPos - pos), (nextPos - pos).Length());
+		}
+	}
 	SplineComp.UpdateSpline();
 
 	// Update the AdvViz::SDK spline (for the saving of points)
@@ -1023,24 +1059,40 @@ bool AITwinSplineHelper::FImpl::DeletePoint(int32 pointIndex)
 	}
 	else if (TangentMode == EITwinTangentMode::Smooth)
 	{
-		FVector prevPrevPos = SplineComp.GetLocationAtSplinePoint(
-			ITwinSpline::GetPrevIndex(prevPointIndex, numPoints, isLoop), SPL_LOCAL);
-		FVector nextNextPos = SplineComp.GetLocationAtSplinePoint(
-			ITwinSpline::GetNextIndex(nextPointIndex, numPoints, isLoop), SPL_LOCAL);
+		int prevPrevPointIndex = ITwinSpline::GetPrevIndex(prevPointIndex, numPoints, isLoop);
+		int nextNextPointIndex = ITwinSpline::GetNextIndex(nextPointIndex, numPoints, isLoop);
 
 		if (nextPointIndex == pointIndex) // deleting last point of a non-closed spline -> do not take into account the position of the point being deleted
-			SplineComp.SetTangentAtSplinePoint(
-				prevPointIndex, (prevPos - prevPrevPos) * SMOOTH_FACTOR, SPL_LOCAL, false);
-		else 
-			SplineComp.SetTangentAtSplinePoint(
-				prevPointIndex, (nextPos - prevPrevPos) * SMOOTH_FACTOR, SPL_LOCAL, false);
-
-		if (prevPointIndex == pointIndex) // deleting first point of a non-closed spline -> do not take into account the position of the point being deleted
-			SplineComp.SetTangentAtSplinePoint(
-				nextPointIndex, (nextNextPos - nextPos) * SMOOTH_FACTOR, SPL_LOCAL, false);
+		{
+			FVector prevPrevPos = SplineComp.GetLocationAtSplinePoint(prevPrevPointIndex, SPL_LOCAL);
+			UpdateTangent(prevPointIndex, (prevPos - prevPrevPos), (prevPos - prevPrevPos).Length());
+		}
 		else
-			SplineComp.SetTangentAtSplinePoint(
-				nextPointIndex, (nextNextPos - prevPos) * SMOOTH_FACTOR, SPL_LOCAL, false);
+		{
+			if (prevPrevPointIndex != prevPointIndex)
+			{
+				FVector prevPrevPos = SplineComp.GetLocationAtSplinePoint(prevPrevPointIndex, SPL_LOCAL);
+				UpdateTangentAuto(prevPointIndex, prevPos, prevPrevPos, nextPos);
+			}
+			else
+				UpdateTangent(prevPointIndex, (nextPos - prevPos), (nextPos - prevPos).Length());
+		}
+			
+		if (prevPointIndex == pointIndex) // deleting last point of a non-closed spline -> do not take into account the position of the point being deleted
+		{
+			FVector nextNextPos = SplineComp.GetLocationAtSplinePoint(nextNextPointIndex, SPL_LOCAL);	
+			UpdateTangent(nextPointIndex, (nextNextPos - nextPos), (nextNextPos - nextPos).Length());
+		}
+		else
+		{
+			if (nextNextPointIndex != nextPointIndex)
+			{
+				FVector nextNextPos = SplineComp.GetLocationAtSplinePoint(nextNextPointIndex, SPL_LOCAL);
+				UpdateTangentAuto(nextPointIndex, nextPos, prevPos, nextNextPos);
+			}
+			else
+				UpdateTangent(nextPointIndex, (nextPos - prevPos), (nextPos - prevPos).Length());
+		}
 	}
 	// Update tangents in the secondary polygons
 	CopyPointToSecondaryCartographicPolygons(pointIndex, prevPointIndex, nextPointIndex);

@@ -216,7 +216,7 @@ public:
 	/// Elements metadata cache which the schedule relies on for interpretation.
 	/// @return True when the schedule was able to delete its cache
 	UFUNCTION(Category = "Schedules Querying", BlueprintCallable, CallInEditor)
-	bool ClearCacheWithConfirmation();
+	bool ClearCacheWithConfirmation(bool bRequestsCacheOnly);
 	/// Same as ClearCacheWithConfirmation, but no return value in order to have a button in the Editor
 	UFUNCTION(Category = "Schedules Querying", BlueprintCallable, CallInEditor)
 	void ClearCacheOnlyThis();
@@ -242,12 +242,6 @@ public:
 	UFUNCTION(Category = "Schedules Querying|Debug", CallInEditor)
 	void DebugProcessScheduleUpdateIncrement();
 
-	/// Use the correct schedules' task but use random appearance profiles (color, opacity and growth
-	/// simulations) for visual debugging.
-	UPROPERTY(Category = "Schedules Querying|Debug",
-		EditAnywhere)
-	bool bDebugWithRandomProfiles = false;
-
 	/// Log information about the currently selected Element's 4D animation properties as applied by the
 	/// '4D animator' class.
 	UPROPERTY(Category = "Schedules Querying|Debug",
@@ -270,24 +264,6 @@ public:
 	UPROPERTY(Category = "Schedules Querying|Debug",
 		EditAnywhere)
 	int DebugDumpLimitDecimals = -1;
-
-	/// When not empty, persist all queries and their replies (for later replay/simulation) to the indicated
-	/// folder inside the project's Saved folder. Note that this mode is now almost useless, since downloads
-	/// are usually cached (see bDisableCaching), but two situations can still warrant its use: firstly, when
-	/// you want to save the initial requests for an iModel's schedule Id, which is not cache since we need
-	/// it before starting to cache (a schedule is identified by its own Id, not its iModel's). And secondly,
-	/// for testing purposes, in case you want to record a requests session without "polluting" your cache.
-	/// Superceded by DebugSimulateSessionQueries.
-	UPROPERTY(Category = "Schedules Querying|Debug",
-		EditAnywhere)
-	FString DebugRecordSessionQueries;
-
-	/// When not empty, simulate all queries and their replies (for later replay/simulation) using the
-	/// persisted query/reply pairs read from the specified subfolder inside the project's Saved folder.
-	/// Takes precedence over both normal caching (ie. disables it), and also DebugRecordSessionQueries.
-	UPROPERTY(Category = "Schedules Querying|Debug",
-		EditAnywhere)
-	FString DebugSimulateSessionQueries;
 
 	UPROPERTY(Category = "Schedules Replay", meta = (DisplayName = "Translucent Mesh Grouping"),
 		EditAnywhere)

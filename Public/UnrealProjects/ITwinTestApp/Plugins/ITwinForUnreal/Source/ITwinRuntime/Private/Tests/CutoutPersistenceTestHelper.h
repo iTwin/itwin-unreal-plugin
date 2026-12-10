@@ -16,6 +16,7 @@
 
 #include "CutoutPersistenceTestHelper.generated.h"
 
+struct FFeatureEventProperties;
 
 UCLASS()
 class UCutoutPersistenceTestHelper : public UObject, public TTestHelperSingleton<UCutoutPersistenceTestHelper>
@@ -24,12 +25,14 @@ class UCutoutPersistenceTestHelper : public UObject, public TTestHelperSingleton
 public:
 	UCutoutPersistenceTestHelper();
 
-	bool Init();
 	bool PostCondition() const;
 	void OnReset();
 
 	UFUNCTION()
 	void OnSceneSaved(bool bSuccess);
+
+	UFUNCTION()
+	void OnFeatureChanged(const FFeatureEventProperties& Properties);
 
 	class FImpl;
 	FImpl& GetImpl() { return *Impl; }

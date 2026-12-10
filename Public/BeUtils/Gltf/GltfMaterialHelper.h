@@ -241,6 +241,11 @@ public:
 		uint64_t matID,
 		RWLockBase const&) const;
 
+	//! Returns true if the given iTwin texture identifier is safe to use as a file name inside the texture
+	//! directory: non-empty and made only of ASCII letters, digits, '_' and '-' (no path separators, dots,
+	//! drive letters...).
+	static bool IsValidITwinTextureId(std::string const& itwinTextureID);
+
 	//! Called when a texture is retrieved from iTwin services.
 	bool SetITwinTextureData(std::string const& itwinTextureID, AdvViz::SDK::ITwinTextureData const& textureData,
 		std::filesystem::path& outTexturePath);

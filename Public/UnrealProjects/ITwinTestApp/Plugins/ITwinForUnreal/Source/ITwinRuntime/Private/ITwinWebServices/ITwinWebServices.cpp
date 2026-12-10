@@ -440,6 +440,7 @@ class UITwinWebServices::FImpl
 	friend class UITwinWebServices;
 
 	UITwinWebServices& owner_;
+	std::shared_ptr< std::atomic_bool > isThisValid_ = std::make_shared<std::atomic_bool>(true);
 
 	using FMutex = std::recursive_mutex;
 	using FLock = std::lock_guard<std::recursive_mutex>;
@@ -663,6 +664,7 @@ UITwinWebServices::FImpl::FImpl(UITwinWebServices& Owner)
 
 UITwinWebServices::FImpl::~FImpl()
 {
+	*isThisValid_ = false;
 	AdvViz::SDK::ITwinWebServices::SetObserver(nullptr);
 	ResetAuthManager();
 }
@@ -681,7 +683,7 @@ void UITwinWebServices::FImpl::InitAuthManager(EITwinEnvironment InEnvironment)
 		// Initiate the manager handling tokens for current Environment
 		authManager_ = FITwinAuthorizationManager::GetInstance(
 			static_cast<AdvViz::SDK::EITwinEnvironment>(InEnvironment));
-		authManager_->AddObserver(&owner_);
+		authManager_->AddObserver(&owner_, isThisValid_);
 	}
 }
 
@@ -1267,6 +1269,14 @@ UITwinWebServices::UITwinWebServices()
 		// test QA or Dev environment in the test app.
 		InitEnvironmentFromWorld();
 	}
+}
+
+void UITwinWebServices::BeginDestroy()
+{
+	// Make sure no late authorization request callback will be called after this object is destroyed.
+	*Impl->isThisValid_ = false;
+
+	Super::BeginDestroy();
 }
 
 
@@ -1909,7 +1919,7 @@ void UITwinWebServices::QueryIModel(FString iTwinId, FString iModelId, FString C
 }
 
 AdvViz::SDK::ITwinAPIRequestInfo UITwinWebServices::InfosToQueryIModel(FString iTwinId, FString iModelId,
-	FString ChangesetId, FString ECSQLQuery, int Offset, int Count)
+	FString ChangesetId, FString ECSQLQuery, int Offset, int Count) const
 {
 	return Impl->InfosToQueryIModel(IDToStdString(iTwinId), IDToStdString(iModelId),
 		IDToStdString(ChangesetId), TCHAR_TO_UTF8(*ECSQLQuery), Offset, Count);

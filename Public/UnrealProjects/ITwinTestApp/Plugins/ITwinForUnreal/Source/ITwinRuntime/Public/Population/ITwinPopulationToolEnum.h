@@ -25,5 +25,7 @@ UENUM(BlueprintType)
 enum class ETransformationMode : uint8 {
 	Move = 0,
 	Rotate = 1,
-	Scale = 2
+	Scale = 2,
+	Move2D = 3,
+	Rotate2D = 4,
 };

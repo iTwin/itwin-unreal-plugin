@@ -19,6 +19,26 @@ void pushAllowTickInEditor();
 void popAllowTickInEditor();
 #endif
 
+//! A helper to enable ticking in editor in a given scope.
+class [[nodiscard]] FTickInEditorScope
+{
+public:
+	FTickInEditorScope()
+	{
+#if WITH_TESTS && WITH_EDITOR
+		pushAllowTickInEditor();
+#endif
+	}
+
+	~FTickInEditorScope()
+	{
+#if WITH_TESTS && WITH_EDITOR
+		popAllowTickInEditor();
+#endif
+	}
+};
+
+
 template <typename T>
 void WaitForImpl(
     const FDoneDelegate& done,

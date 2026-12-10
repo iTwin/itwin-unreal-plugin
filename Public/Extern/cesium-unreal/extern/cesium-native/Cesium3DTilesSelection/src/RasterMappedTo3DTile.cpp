@@ -1,4 +1,5 @@
-#include <Cesium3DTilesSelection/BoundingVolume.h>
+#include <Cesium3DTiles/BoundingVolume.h>
+#include <Cesium3DTilesSelection/GltfModifierState.h>
 #include <Cesium3DTilesSelection/IPrepareRendererResources.h>
 #include <Cesium3DTilesSelection/RasterMappedTo3DTile.h>
 #include <Cesium3DTilesSelection/Tile.h>
@@ -23,6 +24,7 @@
 #include <optional>
 #include <vector>
 
+using namespace Cesium3DTiles;
 using namespace Cesium3DTilesSelection;
 using namespace CesiumGeometry;
 using namespace CesiumGeospatial;
@@ -159,8 +161,7 @@ RasterOverlayTile::MoreDetailAvailable RasterMappedTo3DTile::update(
 
     if (pCandidate &&
         pCandidate->getState() >= RasterOverlayTile::LoadState::Loaded &&
-        isTileUpToDate(*pTile) &&
-        this->_pReadyTile != pCandidate) {
+        isTileUpToDate(*pTile) && this->_pReadyTile != pCandidate) {
       if (this->getState() != AttachmentState::Unattached) {
         prepareRendererResources.detachRasterInMainThread(
             tile,
@@ -248,6 +249,75 @@ void RasterMappedTo3DTile::detachFromTile(
   }
 
   this->_state = AttachmentState::Unattached;
+}
+
+namespace {
+
+bool coversRectangle(
+    const RasterOverlayTile& overlayTile,
+    const Rectangle& rectangle) {
+  const Rectangle& overlayRectangle = overlayTile.getRectangle();
+  const glm::dvec2& pixels = overlayTile.getTargetScreenPixels();
+
+  // Allow the geometry to extend past the image by up to half a texel, so that
+  // numerical noise doesn't force an unnecessary reload of the imagery.
+  const double toleranceX =
+      pixels.x > 0.0 ? 0.5 * overlayRectangle.computeWidth() / pixels.x : 0.0;
+  const double toleranceY =
+      pixels.y > 0.0 ? 0.5 * overlayRectangle.computeHeight() / pixels.y : 0.0;
+
+  Rectangle allowedOverlayRectangle = Rectangle(
+      overlayRectangle.minimumX - toleranceX,
+      overlayRectangle.minimumY - toleranceY,
+      overlayRectangle.maximumX + toleranceX,
+      overlayRectangle.maximumY + toleranceY);
+
+  return allowedOverlayRectangle.fullyContains(rectangle);
+}
+
+} // namespace
+
+bool RasterMappedTo3DTile::prepareForReplacedContent(
+    const Tile& tile) noexcept {
+  RasterOverlayTile* pOwnTile =
+      this->_pLoadingTile ? this->_pLoadingTile.get() : this->_pReadyTile.get();
+  if (!pOwnTile) {
+    return false;
+  }
+
+  if (pOwnTile->getState() == RasterOverlayTile::LoadState::Placeholder) {
+    // Placeholders are replaced with real tiles, using the tile's current
+    // content, by RasterOverlayCollection::updateTileOverlays.
+    return true;
+  }
+
+  const TileRenderContent* pRenderContent =
+      tile.getContent().getRenderContent();
+  if (!pRenderContent) {
+    return false;
+  }
+
+  const Rectangle* pRectangle =
+      pRenderContent->getRasterOverlayDetails()
+          .findRectangleForOverlayProjection(
+              pOwnTile->getTileProvider().getProjection());
+  if (!pRectangle || !coversRectangle(*pOwnTile, *pRectangle)) {
+    return false;
+  }
+
+  if (this->_pReadyTile) {
+    if (this->_pReadyTile->getState() == RasterOverlayTile::LoadState::Failed) {
+      // A failed tile is considered attached without ever being given to the
+      // renderer. See `update`.
+      if (!this->_pLoadingTile) {
+        this->_state = AttachmentState::Attached;
+      }
+    } else {
+      this->computeTranslationAndScale(tile);
+    }
+  }
+
+  return true;
 }
 
 bool RasterMappedTo3DTile::loadThrottled() noexcept {

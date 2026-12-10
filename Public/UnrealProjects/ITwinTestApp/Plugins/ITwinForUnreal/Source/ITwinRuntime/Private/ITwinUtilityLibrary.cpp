@@ -8,6 +8,7 @@
 
 #include <ITwinUtilityLibrary.h>
 #include <ITwinRuntime/Private/Compil/SanitizedPlatformHeaders.h>
+#include <Cesium3DTiles/BoundingVolume.h>
 #include <CesiumGeospatial/LocalHorizontalCoordinateSystem.h>
 #include <IncludeCesium3DTileset.h>
 #include <CesiumGeoreference.h>
@@ -494,6 +495,14 @@ bool UITwinUtilityLibrary::GetSavedViewFromCurrentViewpoint(const AITwinIModel* 
 {
 	if (!GetSavedViewFromPlayerController(IModel, OutSavedView))
 	{
+		if (GUsingNullRHI)
+		{
+			// for unit tests, use a default viewpoint
+			OutSavedView = GetSavedViewFromUnrealTransform(IModel,
+				FTransform(FRotator::ZeroRotator, FVector::ZeroVector));
+			return true;
+		}
+
 #if WITH_EDITOR
 		// Not in-game nor PIE, try to get the current Editor viewport instead.
 		auto* PoV = StaticCast<FEditorViewportClient*>(GEditor->GetActiveViewport()->GetClient());
@@ -566,7 +575,7 @@ std::optional<CesiumGeometry::OrientedBoundingBox> UITwinUtilityLibrary::GetOrie
 
 	if (pRootTile && pGeoreference)
 	{
-		return Cesium3DTilesSelection::getOrientedBoundingBoxFromBoundingVolume(
+		return Cesium3DTiles::getOrientedBoundingBoxFromBoundingVolume(
 			pRootTile->getBoundingVolume(),
 			pGeoreference->GetEllipsoid()->GetNativeEllipsoid());
 	}

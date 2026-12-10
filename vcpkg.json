@@ -46,5 +46,9 @@
 			"name": "cpp-httplib",
 			"version": "0.41.0"
 		}
+		,{
+			"name": "zstd",
+			"version": "1.6.0"
+		}
 	]
 }

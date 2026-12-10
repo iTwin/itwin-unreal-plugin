@@ -11,10 +11,15 @@
 #include <CoreMinimal.h>
 #include <Misc/AutomationTest.h>
 
+#include <Dom/JsonObject.h>
+#include <Serialization/JsonReader.h>
+#include <Serialization/JsonSerializer.h>
+
 #include <Decoration/UnrealDecorationGCSTransform.h>
 #include <Math/UEMathConversion.h>
 #include <ITwinRuntime/Private/Compil/BeforeNonUnrealIncludes.h>
 #	include <SDK/Core/Visualization/SceneAPICameraUtils.h>
+#	include <SDK/Core/Visualization/ScenePersistenceAPI.h>
 #include <ITwinRuntime/Private/Compil/AfterNonUnrealIncludes.h>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGCSTransformRoundTripTest,
@@ -143,6 +148,101 @@ bool FGCSCameraVectorsTest::RunTest(const FString& /*Parameters*/)
 	FUnrealDecorationGCSTransform Legacy;
 	Legacy.Init({ 47.1234, 2.5678, 150.0 }, /*bUseFixedMatrixComposition*/ false);
 	TestEqual(TEXT("the legacy composition preserves orientation"), Legacy.GetHandedness(), 1.);
+
+	return true;
+}
+
+namespace
+{
+	// Exposes the protected GenerateBody, which is where TCameraToJson gets called.
+	class FTestScenePersistenceAPI : public AdvViz::SDK::ScenePersistenceAPI
+	{
+	public:
+		using AdvViz::SDK::ScenePersistenceAPI::GenerateBody;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGCSCameraToJsonUninitializedHandednessTest,
+	"ITwinRuntime.Decoration.GCSTransform.CameraToJsonUninitializedHandedness",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGCSCameraToJsonUninitializedHandednessTest::RunTest(const FString& /*Parameters*/)
+{
+	using namespace AdvViz::SDK;
+
+	// Simulate a scene without any georeference: handedness not initialized.
+	const bool bWasInitialized = ScenePersistenceAPI::IsCameraHandednessInitialized();
+	const double PreviousHandedness = bWasInitialized ? ScenePersistenceAPI::GetCameraHandedness() : 0.;
+	ScenePersistenceAPI::ResetCameraHandedness();
+	ON_SCOPE_EXIT
+	{
+		if (bWasInitialized)
+		{
+			ScenePersistenceAPI::SetCameraHandedness(PreviousHandedness);
+		}
+	};
+	TestFalse(TEXT("handedness is not initialized"), ScenePersistenceAPI::IsCameraHandednessInitialized());
+
+	// A camera link with a non-trivial placement (distinct values, not identity).
+	const double Placement[12] = {
+		0., 1., 0.,
+		-1., 0., 0.,
+		0., 0., 1.,
+		1234., 5678., 9012. };
+	auto Link = std::shared_ptr<LinkAPI>(LinkAPI::New());
+	Link->SetType("camera");
+	Link->SetRef("TestCamera");
+	dmat4x3 Transform{};
+	FMemory::Memcpy(Transform.data(), Placement, sizeof(Placement));
+	Link->SetTransform(Transform);
+
+	FTestScenePersistenceAPI Persistence;
+	const std::string Body = Persistence.GenerateBody(Link, /*forPatch*/ false);
+	TestFalse(TEXT("a body was generated"), Body.empty());
+
+	TSharedPtr<FJsonObject> Root;
+	const FString BodyStr = UTF8_TO_TCHAR(Body.c_str());
+	TestTrue(TEXT("body is valid JSON"),
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(BodyStr), Root) && Root.IsValid());
+	if (!Root.IsValid())
+		return false;
+
+	const TArray<TSharedPtr<FJsonValue>>* Objects = nullptr;
+	TestTrue(TEXT("body has objects"), Root->TryGetArrayField(TEXT("objects"), Objects) && Objects->Num() == 1);
+	if (!Objects || Objects->Num() != 1)
+		return false;
+	const TSharedPtr<FJsonObject>* DataPtr = nullptr;
+	TestTrue(TEXT("object has data"), (*Objects)[0]->AsObject()->TryGetObjectField(TEXT("data"), DataPtr));
+	if (!DataPtr)
+		return false;
+	const TSharedPtr<FJsonObject>& Data = *DataPtr;
+
+	// The transform must be preserved as is (not reset to identity).
+	const TArray<TSharedPtr<FJsonValue>>* Ecef = nullptr;
+	TestTrue(TEXT("ecefTransform is saved"), Data->TryGetArrayField(TEXT("ecefTransform"), Ecef) && Ecef->Num() == 16);
+	if (Ecef && Ecef->Num() == 16)
+	{
+		for (int32 i = 0; i < 12; ++i)
+		{
+			TestTrue(*FString::Printf(TEXT("ecefTransform[%d] is preserved"), i),
+				FMath::IsNearlyEqual((*Ecef)[i]->AsNumber(), Placement[i], 1e-9));
+		}
+	}
+
+	// No camera vectors must have been derived from the transform: if serialized at all,
+	// they must still be null vectors.
+	for (const TCHAR* VectorName : { TEXT("direction"), TEXT("up"), TEXT("position") })
+	{
+		const TSharedPtr<FJsonObject>* Vec = nullptr;
+		if (Data->TryGetObjectField(VectorName, Vec))
+		{
+			for (const auto& Pair : (*Vec)->Values)
+			{
+				TestTrue(*FString::Printf(TEXT("%s.%s is zero"), VectorName, *Pair.Key),
+					FMath::IsNearlyZero(Pair.Value->AsNumber()));
+			}
+		}
+	}
 
 	return true;
 }

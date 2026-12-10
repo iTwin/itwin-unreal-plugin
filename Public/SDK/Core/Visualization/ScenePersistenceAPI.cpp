@@ -855,10 +855,17 @@ namespace AdvViz::SDK {
 		{
 			data.ecefTransform = Identity44;
 			std::memcpy(data.ecefTransform->data(), CameraTraits::GetTransform(sourceData).data(), 12 * sizeof(double));
-			FillCameraVectorsFromTransform(data, ScenePersistenceAPI::GetCameraHandedness());
-			// The View3d vectors are expressed in the frame given by ecefTransform;
-			// ours are already ECEF, so that frame must be the identity.
-			*data.ecefTransform = Identity44;
+			// If a scene without georeference at all is saved, do not try to build the camera
+			// vectors, just keep the transform matrix. The camera view won't be recognized in the
+			// BIC viewer, but at least the transform will be preserved and Engage will be able to
+			// reload the scene correctly.
+			if (ScenePersistenceAPI::IsCameraHandednessInitialized())
+			{
+				FillCameraVectorsFromTransform(data, ScenePersistenceAPI::GetCameraHandedness());
+				// The View3d vectors are expressed in the frame given by ecefTransform;
+				// ours are already ECEF, so that frame must be the identity.
+				*data.ecefTransform = Identity44;
+			}
 		}
 		if (CameraTraits::HasFov(sourceData))
 		{
@@ -3162,6 +3169,11 @@ namespace AdvViz::SDK {
 	/*static*/ void ScenePersistenceAPI::SetDefaultCameraAspectRatio(double aspectRatio)
 	{
 		SceneAPIDetails::defaultCameraAspectRatio.store(aspectRatio);
+	}
+
+	/*static*/ void ScenePersistenceAPI::ResetCameraHandedness()
+	{
+		SceneAPIDetails::cameraHandedness = 0.0;
 	}
 
 	/*static*/ void ScenePersistenceAPI::SetCameraHandedness(double value)

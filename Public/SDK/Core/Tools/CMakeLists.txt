@@ -39,10 +39,15 @@ be_add_library(Tools OBJECT
 		SharedMutexCheck.cpp
 		SharedMutexCheck.h
 		TaskFinishMonitor.h
+		SecureRandom.h
+		SecureRandom.cpp
 )
 target_compile_features(Tools PRIVATE ${DefaultCXXSTD})
 set_target_properties(Tools PROPERTIES FOLDER "SDK/Core")
 target_link_libraries(Tools PUBLIC libassert::assert Singleton)
+if (WIN32)
+	target_link_libraries(Tools PUBLIC bcrypt)
+endif ()
 
 if ( DEFINED glm_INCLUDE_DIR )
 	target_include_directories(Tools PUBLIC ${glm_INCLUDE_DIR} )

@@ -42,12 +42,71 @@ FTransform PathAnimPlaybackHelper::ComputeTransformAtTime(float TimelineTime, co
 	return EvaluateAtCurTime(curTime, Settings);
 }
 
+FTransform PathAnimPlaybackHelper::ComputeTransformAtTimeForObject(float TimelineTime, float ReferenceTimelineTime,
+	float SpeedCmPerSec, const PathAnimPlaybackSettings& Settings) const
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(PathAnimPlaybackHelper_ComputeTransformAtTimeForObject);
+	if (!keyFrames_.IsValid() || keyFrames_->NeedsUpdate())
+		return initTransform_;
+	const double duration = keyFrames_->GetTotalTime();
+	if (!(duration > 0.0))
+		return ComputeTransformAtTime(TimelineTime, Settings);
+
+	// Double precision: after many laps, float times lose the sub-cm offsets between the points of one object.
+	double refTime = double(ReferenceTimelineTime) + startTime_ - Settings.Delay;
+	double time = double(TimelineTime) + startTime_ - Settings.Delay;
+	if (refTime < 0.0)
+	{
+		// Reference not started yet: the whole object waits with its reference at the start.
+		time -= refTime;
+		refTime = 0.0;
+	}
+	bool bReverse(Settings.bReverse);
+	double cycleStart = 0.0;
+	if (refTime > duration)
+	{
+		if (Settings.repeatMode == EITwinAnimPathRepeatMode::None)
+		{
+			// Reference stopped at the end: the whole object stops with it.
+			time -= refTime - duration;
+		}
+		else
+		{
+			// Same cycle (and ping-pong direction) as EvaluateAtCurTime would pick for the reference.
+			const double cycle = FMath::FloorToDouble(refTime / duration);
+			cycleStart = cycle * duration;
+			if (Settings.repeatMode == EITwinAnimPathRepeatMode::PingPong && FMath::FloorToInt64(cycle) % 2 == 1)
+				bReverse = !bReverse;
+		}
+	}
+	const double cycleTime = time - cycleStart;
+	const double clampedTime = FMath::Clamp(cycleTime, 0.0, duration);
+	FTransform Result = EvaluateInCycle(static_cast<float>(clampedTime), bReverse, Settings);
+	const double overshootTime = cycleTime - clampedTime;
+	if (overshootTime != 0.0)
+	{
+		// Travel direction is the forward axis, or +Y when the vehicle alignment fix is applied
+		// (see UBakedAnimKeyFrames::GetTransform). It already accounts for bReverse.
+		const FQuat Rotation = Result.GetRotation();
+		const FVector Travel = Settings.bNeedAlignmentFix ? Rotation.GetRightVector() : Rotation.GetForwardVector();
+		Result.AddToTranslation(Travel * (overshootTime * SpeedCmPerSec));
+	}
+	return Result;
+}
+
 FTransform PathAnimPlaybackHelper::EvaluateAtCurTime(float curTime, const PathAnimPlaybackSettings& Settings) const
+{
+	bool bReverse(Settings.bReverse);
+	const float animTime = ComputeCycleAnimTime(curTime, Settings, bReverse);
+	return EvaluateInCycle(animTime, bReverse, Settings);
+}
+
+float PathAnimPlaybackHelper::ComputeCycleAnimTime(float curTime, const PathAnimPlaybackSettings& Settings, bool& bOutReverse) const
 {
 	// Take repeat mode into account to compute the current animation time.
 	float animTime(curTime);
 	float duration(keyFrames_->GetTotalTime());
-	bool bReverse(Settings.bReverse);
+	bOutReverse = Settings.bReverse;
 	if (Settings.repeatMode == EITwinAnimPathRepeatMode::None)
 	{
 		if (curTime > duration)
@@ -62,10 +121,36 @@ FTransform PathAnimPlaybackHelper::EvaluateAtCurTime(float curTime, const PathAn
 		{
 			int32 cycle = FMath::FloorToInt(curTime / duration);
 			if (cycle % 2 == 1)
-				bReverse = !bReverse;
+				bOutReverse = !bOutReverse;
 		}
 	}
+	return animTime;
+}
 
+float PathAnimPlaybackHelper::ComputeLaneProgressAtTime(float TimelineTime, const PathAnimPlaybackSettings& Settings) const
+{
+	if (!keyFrames_.IsValid() || keyFrames_->NeedsUpdate())
+		return 0.f;
+
+	const float curTime = TimelineTime + startTime_ - Settings.Delay;
+	if (curTime < 0)
+		return 0.f;
+
+	bool bReverse(Settings.bReverse);
+	const float animTime = ModulateTimeWithSpeedVariation(ComputeCycleAnimTime(curTime, Settings, bReverse));
+	// bReverse only differs from the lane direction on the backward laps of a ping-pong: the instance then
+	// travels toward the start of the lane.
+	const bool bTravelsBackward = (bReverse != Settings.bReverse);
+	return bTravelsBackward ? keyFrames_->GetTotalTime() - animTime : animTime;
+}
+
+FTransform PathAnimPlaybackHelper::EvaluateInCycle(float animTime, bool bReverse, const PathAnimPlaybackSettings& Settings) const
+{
+	return keyFrames_->GetTransform(ModulateTimeWithSpeedVariation(animTime), Settings.bNeedAlignmentFix, bReverse);
+}
+
+float PathAnimPlaybackHelper::ModulateTimeWithSpeedVariation(float animTime) const
+{
 	// Modulate current time with speed variation if any.
 	if (speedController_.speedVarInfo.size() > 0 && speedController_.laneSpeed > 0.f)
 	{
@@ -82,7 +167,7 @@ FTransform PathAnimPlaybackHelper::EvaluateAtCurTime(float curTime, const PathAn
 			}
 		}
 	}
-	return keyFrames_->GetTransform(animTime, Settings.bNeedAlignmentFix, bReverse);
+	return animTime;
 }
 
 void PathAnimPlaybackHelper::SetKeyFrames(UBakedAnimKeyFrames* keyFramesPtr)

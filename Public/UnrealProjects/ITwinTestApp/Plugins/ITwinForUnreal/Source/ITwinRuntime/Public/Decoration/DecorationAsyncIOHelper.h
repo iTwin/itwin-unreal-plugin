@@ -42,6 +42,7 @@ namespace AdvViz::SDK
 class FDecorationWaitableLoadEvent;
 class AITwinDecorationHelper;
 class AITwinIModel;
+struct FITwinCartographicLocation;
 
 class FDecorationAsyncIOHelper : public std::enable_shared_from_this<FDecorationAsyncIOHelper>
 {
@@ -104,7 +105,7 @@ public:
 		std::function<void(AdvViz::expected<SceneInfoVec, AdvViz::SDK::HttpError> const&)>&& Callback,
 		bool bExecuteCallbackInGameThread);
 
-	void SetDecoGeoreference(const FVector& latLongHeightDeg);
+	void SetDecoGeoreference(const FITwinCartographicLocation& Location);
 	AdvViz::expected<void, std::string> InitDecoGeoreference();
 
 	//! Returns true if the scene is configured to use GCS for camera links, which is the default behavior.

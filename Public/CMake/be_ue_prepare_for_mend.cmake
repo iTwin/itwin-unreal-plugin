@@ -123,7 +123,7 @@ foreach(_thirdParty ${_subdirsToScan})
 	endif()
 	execute_process(
 		COMMAND "${RSYNC_COMMAND}" --progress -z -rltD --chmod=777 --delete --delete-excluded
-			--exclude=Debug --exclude=debug --exclude=Release --exclude=release --exclude=Deploy --exclude=Perforce --exclude=bin --exclude=Bin --exclude=doc --exclude=docs --exclude=Documentation --exclude=examples --exclude=Examples --exclude=EOSSDK --exclude=Steamworks --exclude=ios --exclude=IOS --exclude=TVOS --exclude=tvos --exclude='*.a' --exclude='*.lib' --exclude='*.dylib' --exclude='*.so' --exclude='*.dll' --exclude='*.exe' --exclude='*.zip' --exclude='*.tgz' --exclude='*.tar.gz' --exclude='*.hdr' --exclude='*.obj' --exclude='*.pdf' --exclude='*.jpg' --exclude='*.png' --exclude='*.chm' --exclude='*.glb' --exclude='test*' --exclude='Test*'
+			--exclude=Debug --exclude=debug --exclude=Release --exclude=release --exclude=Deploy --exclude=Perforce --exclude=bin --exclude=Bin --exclude=doc --exclude=docs --exclude=Documentation --exclude=examples --exclude=Examples --exclude=EOSSDK --exclude=Steamworks --exclude=ios --exclude=IOS --exclude=TVOS --exclude=tvos --exclude='*.a' --exclude='*.lib' --exclude='*.dylib' --exclude='*.so' --exclude='*.dll' --exclude='*.exe' --exclude='*.zip' --exclude='*.tgz' --exclude='*.tar.gz' --exclude='*.hdr' --exclude='*.obj' --exclude='*.pdf' --exclude='*.jpg' --exclude='*.png' --exclude='*.chm' --exclude='*.glb' --exclude='*.sh' --exclude='*.m4' --exclude='test*' --exclude='Test*'
 			# cwrsync issue: need to use relative paths for local-to-local directory copy :/
 			"${_thirdParty}" "../../_UEDepsFilteredCopyForMend/${_subdir}/"
 		COMMAND_ECHO STDOUT

@@ -52,6 +52,10 @@ protected:
 	float BrushLastTime = 0.f;
 	FVector BrushLastPos = FVector(0);
 
+	//! By default, interactions with callouts (annotations, forms markers) are disabled while
+	//! the brush is visible.
+	bool bAutoDisableCalloutInteractions = true;
+
 private:
 	class FImpl;
 	TPimplPtr<FImpl> Impl;

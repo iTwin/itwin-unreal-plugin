@@ -10,11 +10,24 @@
 #include <PathAnimation/ITwinAnimPathHelper.h>
 #include <Spline/ITwinSplineHelper.h>
 #include <PathAnimation/BakedAnimKeyFrames.h>
+#include <PathAnimation/PathAnimSampling.h>
 #include <PathAnimation/ITwinAnimPathShaderParameters.h>
+#include <Helpers/ITwinTracingHelper.h>
+#include <ITwinGoogle3DTileset.h>
+#include <ITwinIModel.h>
+#include <ITwinIModelInternals.h>
+#include <ITwinRealityData.h>
+#include <Population/ITwinPopulation.h>
 
+#include <Async/Async.h>
 #include <Components/SplineComponent.h>
+#include <Components/SplineMeshComponent.h>
 #include <Engine/World.h>
+#include <HAL/PlatformTime.h>
 #include <UObject/UObjectGlobals.h>
+#include <EngineUtils.h>
+#include <Math/RotationMatrix.h>
+#include <UObject/UObjectIterator.h>
 
 #include <Compil/BeforeNonUnrealIncludes.h>
 #	include <BeHeaders/Compil/EnumSwitchCoverage.h>
@@ -26,11 +39,191 @@
 
 float FAnimPathUpdateState::UpdateDelay = 3.f;
 
-namespace PathAnimHelpers
+namespace
 {
-	bool IsValidSpline(const FSplineCurves& SplineCurves);
-	void SampleSpline(const FSplineCurves& SplineCurves, FTransform ComponentToWorld, float SamplingStep, TArray<FVector>& OutPositions, TArray<FVector>& OutDirections);
-	void PrecomputeKeyFrames(UWorld* World, const TArray<FVector>& Positions, const TArray<FVector>& Directions, float SamplingStep, float LaneSpeed, float LaneOffset, TArray<FTransform>& OutTransforms, float OutTotalLength);
+	bool IsCurrentLaneBake(FAnimPathRebakeData const& Data)
+	{
+		return !Data.bCancelled && Data.World.IsValid() && Data.PathHelper.IsValid() && Data.PathHelper->SplineHelper.IsValid()
+			&& Data.Version == Data.PathHelper->GetUpdateState().GetLatestBakingVersion();
+	}
+
+	void QueryLaneGround(std::shared_ptr<FAnimPathRebakeData> Data, int32 LaneIndex, TFunction<void()> OnComplete)
+	{
+		check(IsInGameThread());
+		if (!IsCurrentLaneBake(*Data))
+		{
+			OnComplete();
+			return;
+		}
+		UWorld* World = Data->World.Get();
+		FAnimPathLaneData const& Lane = Data->LanesData[LaneIndex];
+		FITwinTracingHelper TracingHelper;
+		TArray<AActor const*> IgnoredActors;
+		ITwin::AppendSplineHelpers(IgnoredActors, World);
+		for (TActorIterator<AITwinPopulation> PopulationIt(World); PopulationIt; ++PopulationIt)
+			IgnoredActors.Add(*PopulationIt);
+		TArray<UPrimitiveComponent*> IgnoredComponents;
+		for (TObjectIterator<USplineMeshComponent> MeshIt; MeshIt; ++MeshIt)
+			if (MeshIt->GetWorld() == World)
+				IgnoredComponents.Add(*MeshIt);
+		TracingHelper.AddIgnoredActors(IgnoredActors);
+		TracingHelper.AddIgnoredComponents(IgnoredComponents);
+		FCollisionQueryParams Params;
+		Params.bTraceComplex = true;
+		Params.bReturnFaceIndex = true;
+		Params.AddIgnoredActors(IgnoredActors);
+		Params.AddIgnoredComponents(IgnoredComponents);
+		TArray<FITwinTracingHelper::FTraceSegment> Traces;
+		TArray<TArray<FHitResult>> IModelHits;
+		Traces.Reserve(Lane.OutTransforms.Num());
+		IModelHits.SetNum(Lane.OutTransforms.Num());
+		TArray<AActor const*> CollisionOnlyActors;
+		for (int32 FrameIndex = 0; FrameIndex < Lane.OutTransforms.Num(); ++FrameIndex)
+		{
+			FVector const Position = Lane.OutTransforms[FrameIndex].GetLocation();
+			FITwinTracingHelper::FTraceSegment const InitialTrace{ Position + FVector(0., 0., 200.),
+				Position - FVector(0., 0., 10000.) };
+			TArray<FHitResult> Hits;
+			World->LineTraceMultiByObjectType(Hits, InitialTrace.Start, InitialTrace.End,
+				FCollisionObjectQueryParams::AllObjects, Params);
+			for (FHitResult const& Hit : Hits)
+			{
+				ITwinElementID ElementID = ITwin::NOT_ELEMENT;
+				if (!FITwinTracingHelper::IsValidAndVisibleImpact(Hit, ElementID))
+					continue;
+				AActor* HitActor = Hit.GetActor();
+				if (Cast<AITwinIModel>(HitActor->GetOwner())
+					&& !Hit.ImpactNormal.ContainsNaN() && Hit.ImpactNormal.Z > 0.)
+					IModelHits[FrameIndex].Add(Hit);
+				if (!ITwin::IsGoogle3DTileset(Cast<ACesium3DTileset>(HitActor))
+					&& !Cast<AITwinRealityData>(HitActor->GetOwner())
+					&& !Cast<AITwinIModel>(HitActor->GetOwner()))
+					CollisionOnlyActors.AddUnique(HitActor);
+			}
+			if (!IModelHits[FrameIndex].IsEmpty())
+				Traces.Add({ Position, Position });
+			else
+				Traces.Add({ Position + FVector(0., 0., 10000.),
+					Position - FVector(0., 0., 10000.) });
+		}
+		TracingHelper.AddIgnoredActors(CollisionOnlyActors);
+		TracingHelper.FindNearestImpactsPrecise(World, Traces,
+			[Data, LaneIndex, IModelHits = MoveTemp(IModelHits), OnComplete = MoveTemp(OnComplete)](
+				TArray<FHitResult>&& SurfaceHits) mutable
+			{
+				if (!IsCurrentLaneBake(*Data))
+				{
+					OnComplete();
+					return;
+				}
+				TArray<int32> InitialIModelCounts;
+				InitialIModelCounts.Reserve(IModelHits.Num());
+				for (auto& Candidates : IModelHits)
+				{
+					InitialIModelCounts.Add(Candidates.Num());
+					Candidates.RemoveAll([](FHitResult const& Hit)
+						{
+							ITwinElementID ElementID = ITwin::NOT_ELEMENT;
+							return !FITwinTracingHelper::IsValidAndVisibleImpact(Hit, ElementID);
+						});
+				}
+				TArray<bool> RejectedSurfaceHits;
+				RejectedSurfaceHits.Init(false, SurfaceHits.Num());
+				for (int32 FrameIndex = 0; FrameIndex < SurfaceHits.Num(); ++FrameIndex)
+				{
+					FHitResult& Hit = SurfaceHits[FrameIndex];
+					AActor* HitActor = Hit.GetActor();
+					AITwinIModel* HitIModel = HitActor ? Cast<AITwinIModel>(HitActor->GetOwner()) : nullptr;
+					if (Hit.bBlockingHit && !Hit.GetComponent() && HitIModel)
+					{
+						if (!GetInternals(*HitIModel).IsVisibleAtPoint(ITwin::NOT_ELEMENT, Hit.ImpactPoint))
+						{
+							RejectedSurfaceHits[FrameIndex] = true;
+							Hit = FHitResult();
+						}
+						continue;
+					}
+					ITwinElementID ElementID = ITwin::NOT_ELEMENT;
+					if (!FITwinTracingHelper::IsValidAndVisibleImpact(Hit, ElementID))
+					{
+						RejectedSurfaceHits[FrameIndex] = Hit.bBlockingHit;
+						Hit = FHitResult();
+					}
+				}
+				Async(EAsyncExecution::ThreadPool,
+					[Data, LaneIndex, IModelHits = MoveTemp(IModelHits), SurfaceHits = MoveTemp(SurfaceHits),
+						InitialIModelCounts = MoveTemp(InitialIModelCounts),
+						RejectedSurfaceHits = MoveTemp(RejectedSurfaceHits), OnComplete = MoveTemp(OnComplete)]() mutable
+					{
+						constexpr int32 MaxFallbackLogs = 20;
+						FAnimPathLaneData& Lane = Data->LanesData[LaneIndex];
+						Lane.OutGroundFallbacks.Init(false, Lane.OutTransforms.Num());
+						std::optional<double> PreviousHeightOffset;
+						if (Lane.OutTransforms.Num() > 1)
+						{
+							FVector const NextPosition = Lane.OutTransforms[1].GetLocation();
+							FHitResult NextHit;
+							if (PathAnimHelpers::SelectRoadHit(NextPosition, IModelHits[1], SurfaceHits[1],
+								std::nullopt, NextHit))
+								PreviousHeightOffset = NextHit.ImpactPoint.Z - NextPosition.Z;
+						}
+						FQuat const AlignmentFix(FVector::UpVector, 3 * PI / 2);
+						int32 FallbackCount = 0;
+						for (int32 FrameIndex = 0; FrameIndex < Lane.OutTransforms.Num(); ++FrameIndex)
+						{
+							FTransform& Frame = Lane.OutTransforms[FrameIndex];
+							FVector const SplinePosition = Frame.GetLocation();
+							FHitResult GroundHit;
+							if (!PathAnimHelpers::SelectRoadHit(SplinePosition, IModelHits[FrameIndex],
+								SurfaceHits[FrameIndex], PreviousHeightOffset, GroundHit))
+							{
+								Lane.OutGroundFallbacks[FrameIndex] = true;
+								++FallbackCount;
+								if (FallbackCount <= MaxFallbackLogs)
+								{
+									FHitResult const& SurfaceHit = SurfaceHits[FrameIndex];
+									char const* Reason = SurfaceHit.bBlockingHit || !IModelHits[FrameIndex].IsEmpty()
+										? "candidate rejected by continuity or invalid data"
+										: RejectedSurfaceHits[FrameIndex] ? "surface hit rejected by visibility"
+										: InitialIModelCounts[FrameIndex] > 0 ? "iModel hit invalidated; precise retry was skipped"
+										: "no valid ground candidate";
+									BE_LOGW("PathAnim", "Ground fallback: reason=" << Reason << ", lane=" << LaneIndex
+										<< ", frame=" << FrameIndex << ", spline_cm=(" << SplinePosition.X
+										<< ", " << SplinePosition.Y << ", " << SplinePosition.Z
+										<< "), iModel_hits_before_validation=" << InitialIModelCounts[FrameIndex]
+										<< ", iModel_hits_after_validation=" << IModelHits[FrameIndex].Num()
+										<< ", surface_hit=" << SurfaceHit.bBlockingHit
+										<< ", surface_rejected_by_visibility=" << RejectedSurfaceHits[FrameIndex]
+										<< ", surface_z_cm=" << (SurfaceHit.bBlockingHit ? SurfaceHit.ImpactPoint.Z : 0.)
+										<< ", has_previous_offset=" << PreviousHeightOffset.has_value()
+										<< ", previous_offset_cm=" << PreviousHeightOffset.value_or(0.));
+									for (FHitResult const& IModelHit : IModelHits[FrameIndex])
+										BE_LOGW("PathAnim", "Rejected iModel candidate: lane=" << LaneIndex
+											<< ", frame=" << FrameIndex << ", z_cm=" << IModelHit.ImpactPoint.Z
+											<< ", normal_z=" << IModelHit.ImpactNormal.Z);
+								}
+								continue;
+							}
+							PreviousHeightOffset = GroundHit.ImpactPoint.Z - SplinePosition.Z;
+							FVector const Forward = (Frame.GetRotation() * AlignmentFix.Inverse()).GetForwardVector();
+							FVector Up = GroundHit.ImpactNormal.GetSafeNormal();
+							if (Up.ContainsNaN() || Up.IsNearlyZero())
+								Up = FVector::UpVector;
+							Frame.SetLocation(FVector(SplinePosition.X, SplinePosition.Y, GroundHit.ImpactPoint.Z));
+							Frame.SetRotation(FRotationMatrix::MakeFromZX(Up, Forward).ToQuat() * AlignmentFix);
+						}
+						int32 const InterpolatedCount = PathAnimHelpers::InterpolateGroundFallbackHeights(
+							Lane.OutTransforms, Lane.OutGroundFallbacks);
+						if (FallbackCount > MaxFallbackLogs)
+							BE_LOGW("PathAnim", "Lane " << LaneIndex << ": "
+								<< (FallbackCount - MaxFallbackLogs) << " additional ground fallback logs suppressed");
+						BE_LOGI("PathAnim", "Baked lane " << LaneIndex << ": " << Lane.OutTransforms.Num()
+							<< " keyframes, " << FallbackCount << " ground fallbacks ("
+							<< InterpolatedCount << " interpolated)");
+						AsyncTask(ENamedThreads::GameThread, MoveTemp(OnComplete));
+					});
+			}, UBakedAnimKeyFrames::GetBakedFramesStep());
+	}
 }
 
 struct UITwinAnimPathHelper::FImpl
@@ -140,10 +333,18 @@ void UITwinAnimPathHelper::FImpl::BakeAnimation(AdvViz::SDK::ISplinePtr Spline)
 {
 	ReserveBakedAnimKeyFramesStorage();
 
+	const double BakeStartTime = FPlatformTime::Seconds();
 	auto splineInst = Spline->GetRAutoLock();
+	UWorld* World = Owner.GetWorld();
+	AITwinSplineHelper* AnimSpline = PathAnimHelpers::FindAnimationSpline(World, splineInst->GetId());
+	USplineComponent* UESpline = AnimSpline ? AnimSpline->GetSplineComponent() : nullptr;
+	TArray<PathAnimHelpers::FSampledSpline> SampleCache;
 	for (int32 i = 0; i < BakedFramesPerLane.Num(); ++i)
 		if (IsValid(BakedFramesPerLane[i].Get()))
-			BakedFramesPerLane[i]->BakeSpline(Owner.GetWorld(), splineInst->GetId(), Owner.GetLaneSpeed(i), i, Owner.GetLaneOffset(i, false));
+			BakedFramesPerLane[i]->BakeSpline(World, AnimSpline, UESpline, Owner.GetLaneSpeed(i), i,
+				Owner.GetLaneOffset(i, false), SampleCache);
+	BE_LOGI("PathAnim", "BakeSpline benchmark (all lanes, including lookup and sampling): "
+		<< (FPlatformTime::Seconds() - BakeStartTime) * 1000.0 << " ms");
 }
 
 void UITwinAnimPathHelper::BakeAnimation()
@@ -154,33 +355,47 @@ void UITwinAnimPathHelper::BakeAnimation()
 	Impl->BakedSplineLength = SplineHelper->GetSplineComponent()->GetSplineLength();
 }
 
-void UITwinAnimPathHelper::BakeAnimationAsync(std::shared_ptr<FAnimPathRebakeData> Data)
-{
-	BakeAnimationAsyncData(Data);
-}
-
-void UITwinAnimPathHelper::BakeAnimationAsyncData(std::shared_ptr<FAnimPathRebakeData> Data)
+void UITwinAnimPathHelper::BakeAnimationAsyncData(std::shared_ptr<FAnimPathRebakeData> Data, TFunction<void()> OnComplete)
 {
 	if (!Data || Data->bCancelled || !PathAnimHelpers::IsValidSpline(Data->SplineCurves))
+	{
+		AsyncTask(ENamedThreads::GameThread, MoveTemp(OnComplete));
 		return;
-	float SamplingStep = UBakedAnimKeyFrames::GetSamplingStep(Data->bHasCurvedIntervals, Data->LanesData.Num() > 0);
-	TArray<FVector> Positions;
-	TArray<FVector> Directions;
-	PathAnimHelpers::SampleSpline(Data->SplineCurves, Data->ComponentToWorld, SamplingStep, Positions, Directions);
+	}
+	const bool bHasOffsetLane = Data->LanesData.ContainsByPredicate(
+		[](const FAnimPathLaneData& Lane) { return FMath::Abs(Lane.LaneOffset) > KINDA_SMALL_NUMBER; });
+	float SamplingStep = UBakedAnimKeyFrames::GetSamplingStep(Data->bHasCurvedIntervals, bHasOffsetLane);
+	TArray<PathAnimHelpers::FPathSample> Samples;
+	const float SplineLength = PathAnimHelpers::SampleSpline(Data->SplineCurves, Data->ComponentToWorld,
+		SamplingStep, nullptr, Samples);
 	for (int32 i = 0; i < Data->LanesData.Num(); ++i)
 	{
 		if (Data->bCancelled)
 			return;
-		// Initialize lane length with spline length, it will be then updated in PrecomputeKeyFrames()
-		// if lane offset is not zero
-		Data->LanesData[i].OutLength = Data->SplineCurves.GetSplineLength();
-		PathAnimHelpers::PrecomputeKeyFrames(Data->World.Get(),
-			Positions, Directions, SamplingStep, Data->LanesData[i].LaneSpeed, Data->LanesData[i].LaneOffset, 
-			Data->LanesData[i].OutTransforms, Data->LanesData[i].OutLength);
+		PathAnimHelpers::PrecomputeKeyFrames(nullptr, Samples, SamplingStep, SplineLength,
+			Data->LanesData[i].LaneOffset, Data->LanesData[i].OutTransforms, Data->LanesData[i].OutLength);
 		if (Data->bCancelled)
 			return;
-		BE_LOGI("App", "Successfully baked " << Data->LanesData[i].OutTransforms.Num() << " keyframes for lane " << i << ", final lane length is " << 0.01 * Data->LanesData[i].OutLength << "m");
+		BE_LOGI("PathAnim", "Successfully baked " << Data->LanesData[i].OutTransforms.Num()
+			<< " keyframes for lane " << i
+			<< ", final lane length is " << 0.01 * Data->LanesData[i].OutLength << "m");
 	}
+	AsyncTask(ENamedThreads::GameThread, [Data, OnComplete = MoveTemp(OnComplete)]() mutable
+		{
+			if (!IsCurrentLaneBake(*Data) || Data->LanesData.IsEmpty())
+			{
+				OnComplete();
+				return;
+			}
+			auto RemainingLanes = MakeShared<int32>(Data->LanesData.Num());
+			auto LaneComplete = [RemainingLanes, OnComplete = MoveTemp(OnComplete)]()
+				{
+					if (--(*RemainingLanes) == 0)
+						OnComplete();
+				};
+			for (int32 LaneIndex = 0; LaneIndex < Data->LanesData.Num(); ++LaneIndex)
+				QueryLaneGround(Data, LaneIndex, LaneComplete);
+		});
 }
 
 void UITwinAnimPathHelper::FImpl::FinalizeAsyncBaking(const TArray<FAnimPathLaneData>& LanesData)
@@ -365,11 +580,6 @@ void UITwinAnimPathHelper::Set3DObjects(const TArray<FString>& Assets)
 	for (auto Asset : Assets)
 	{
 		paths.push_back(TCHAR_TO_UTF8(*Asset));
-
-		//TArray<FString> Parts;
-		//Asset.ParseIntoArray(Parts, TEXT("###"), /*InCullEmpty=*/false);
-		//if (Parts.Num() > 2)
-		//	Impl->Objects.Add(Parts[2]);
 		Impl->Objects.Add(Asset);
 	}
 	auto pathProp = Impl->PathProp->GetAutoLock();

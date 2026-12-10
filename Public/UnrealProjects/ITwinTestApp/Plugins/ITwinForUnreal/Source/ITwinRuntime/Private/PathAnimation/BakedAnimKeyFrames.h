@@ -23,6 +23,22 @@
 #include "BakedAnimKeyFrames.generated.h"
 
 class UWorld;
+class AITwinSplineHelper;
+class USplineComponent;
+struct FHitResult;
+
+namespace PathAnimHelpers
+{
+	struct FSampledSpline;
+	/// Select a road-level iModel hit before considering a sampled surface. Heights must stay within
+	/// 2 m of the spline and within 1 m of the previous accepted spline-relative height offset.
+	bool SelectRoadHit(FVector const& SplinePosition, TArray<FHitResult> const& IModelHits,
+		FHitResult const& SurfaceHit, std::optional<double> const& PreviousHeightOffset, FHitResult& OutHit);
+
+	/// Interpolate fallback heights between accepted frames using horizontal lane distance. Returns the
+	/// number repaired; leading, trailing, and all-fallback runs retain their original heights and flags.
+	int32 InterpolateGroundFallbackHeights(TArray<FTransform>& Frames, TArray<bool> const& GroundFallbacks);
+}
 
 namespace AdvViz::SDK
 {
@@ -57,6 +73,8 @@ public:
 	float GetSpeed() const { return TotalLength > 0.f && TotalTime > 0.f ? TotalLength / TotalTime : 0.f; }
 	
 	void BakeSpline(UWorld* World, const AdvViz::SDK::RefID& SplineId, float InSpeed, int32 InLaneIdx, float InOffset/*corresponds to the offset of the lane*/);
+	void BakeSpline(UWorld* World, AITwinSplineHelper* AnimSpline, USplineComponent* UESpline, float InSpeed, int32 InLaneIdx, float InOffset,
+		TArray<PathAnimHelpers::FSampledSpline>& SampleCache);
 	int32 GetKeyframeIndex(float Time);
 	FTransform GetTransform(float Time, bool bNeedAlignmentFix, bool bReverse);
 	void CopyFromData(int32 InLaneIdx, float InSpeed, float InTotalLength, const TArray<FTransform>& InTransforms);

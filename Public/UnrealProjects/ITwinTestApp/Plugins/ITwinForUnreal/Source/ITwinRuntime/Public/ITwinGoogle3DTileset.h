@@ -15,6 +15,9 @@
 #include <Templates/PimplPtr.h>
 #include <functional>
 #include <optional>
+#include <ITwinRuntime/Private/Compil/BeforeNonUnrealIncludes.h>
+#	include <SDK/Core/ITwinAPI/ITwinSceneGeoLocation.h>
+#include <ITwinRuntime/Private/Compil/AfterNonUnrealIncludes.h>
 
 #include <ITwinGoogle3DTileset.generated.h>
 
@@ -30,6 +33,8 @@ class ITWINRUNTIME_API AITwinGoogle3DTileset : public ACesium3DTileset
 {
 	GENERATED_BODY()
 public:
+	using FCartographicOrigin = AdvViz::SDK::CartographicOrigin;
+
 	UPROPERTY(Category = "iTwin",
 		EditAnywhere,
 		Transient)
@@ -71,7 +76,7 @@ public:
 	void OnSceneLoaded(bool bSuccess);
 
 	void SetTilesetQuality(float Value);
-	void SetGeoLocation(std::array<double, 3> const& latLongHeight);
+	void SetGeoLocation(FCartographicOrigin const& Origin);
 
 	//! Forbid editing geo-location, when the loaded iTwin data is geo-located.
 	UFUNCTION(Category = "iTwin",

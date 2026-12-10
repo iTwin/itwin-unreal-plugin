@@ -126,7 +126,7 @@ public:
 	// Remove given clip (if clipIdx = -1, applies to the current clip)
 	void RemoveClip(int clipIdx);
 	// Moves a clip from one position in the sequence to another
-	void MoveClip(size_t indexSrc, size_t indexDst);
+	void MoveClip(int indexSrc, int indexDst);
 	// Add a new key-frame at the current time to the current clip
 	void AddKeyFrame();
 	// Add a new key-frame at the current clip's end
@@ -154,6 +154,10 @@ public:
 	float GetCurrentTime() const;
 	FDateTime GetCurrentDate() const;
 	void SetCurrentTime(float fTime);
+
+	//! Follow editor mode: while on (timeline UI visible), follow cameras can be moved freely outside
+	//! playback; the offset is captured by key-frames. Unkeyed moves are lost when scrubbing.
+	void SetFollowEditMode(bool bEdit);
 
 	// Get/set clip properties
 	int GetClipsNum() const;
@@ -213,19 +217,25 @@ public:
 	//! Makes the clip camera ride an instance, at its current offset from it (runtime only,
 	//! not persisted). Independent from SetClipTrackingTarget: a clip may follow one instance
 	//! while looking at another.
-	void SetClipFollowTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex,
+	bool SetClipFollowTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex,
 							 bool bFollowRotation = true,
 							 TOptional<FTransform> const& ExplicitOffset = {});
 	void ClearClipFollowTarget(int clipIdx);
 	bool HasClipFollowTarget(int clipIdx) const;
+	//! Stop following any target.
+	void UnfollowTarget();
 
 	// Makes the clip camera continuously look at one instance of a population.
 	// Passing an invalid index (or calling ClearClipTrackingTarget) disables tracking.
 	// Independent from SetClipFollowTarget: the aim target need not be the followed instance,
 	// so a camera riding a car can keep looking at a building.
-	void SetClipTrackingTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex);
+	bool SetClipTrackingTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex);
+	// Makes the clip camera continuously look at a fixed world-space position.
+	bool SetClipTrackingWorldTarget(int clipIdx, FVector const& WorldPosition);
 	void ClearClipTrackingTarget(int clipIdx);
 	bool HasClipTrackingTarget(int clipIdx) const;
+	//! Stop tracking any target.
+	void UntrackTarget();
 	//! Returns false when the clip has no target, or the target instance was deleted.
 	bool GetClipTrackingTarget(int clipIdx, AITwinPopulation*& OutPopulation, int32& OutInstanceIndex) const;
 	//! Interpolation speed of the look-at (0 = snap instantly).
@@ -233,11 +243,7 @@ public:
 
 	//===================================================================================
 	// TEMPORARY: FOR TESTING PURPOSES ONLY
-	void TrackSelectedInstance();
-	void UntrackInstance();
 	void DriveAnimatedInstance();
-	void FollowAnimatedInstance(bool bFollowRotation);
-	void UnfollowInstance();
 	//===================================================================================
 
 	//TRange<FDateTime> GetSynchroRange() const;

@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
 
 namespace httpmock {
 	class MockServer;
@@ -43,9 +44,15 @@ public:
 
 	virtual bool IsDone() const { return NumRequestsDone == NumRequestsStarted; }
 
+	void LogIfNeeded();
+
+	std::string NameForLogging;
+
 private:
 	uint32 NumRequestsStarted = 0;
 	uint32 NumRequestsDone = 0;
+
+	double LastLogTime = 0.0;
 };
 using FITwinIOAsyncCallbackPtr = std::shared_ptr<FITwinIOAsyncCallback>;
 
@@ -56,7 +63,8 @@ public:
 	using MockServerPtr = std::unique_ptr<httpmock::MockServer>;
 
 	virtual ~FITwinAPITestHelperBase();
-	bool Init(AdvViz::SDK::EITwinEnvironment Env = AdvViz::SDK::EITwinEnvironment::Prod);
+	bool Init(std::string const& InTestShortname,
+		AdvViz::SDK::EITwinEnvironment Env = AdvViz::SDK::EITwinEnvironment::Prod);
 	void Cleanup();
 
 	/// Return URL server is listening at. E.g.: http://localhost:8080
@@ -78,13 +86,14 @@ public:
 protected:
 	FITwinAPITestHelperBase();
 
-	bool InitServer(MockServerPtr Server);
+	bool InitServer(MockServerPtr Server, std::string const& InServerShortname);
 
 	virtual bool DoInit(AdvViz::SDK::EITwinEnvironment) { return true; }
 	virtual void DoCleanup() {}
 
 private:
 	MockServerPtr MockServer;
+	std::string ServerShortname; // for logs
 	bool bInitDone = false;
 
 	FITwinIOAsyncCallbackPtr AsyncCallback;

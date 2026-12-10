@@ -30,5 +30,9 @@ public:
 	virtual void SetTimeOffset(UITwinAnimPathHelper* /*PathHelper*/, int /*VehicleIdx*/, float /*TimeOffset*/) {}
 	virtual FBox GetBBoxOfLoadedVehicle(FString /*AssetPath*/) { return FBox(); }
 	virtual int GetArticulatedVehicleCount(const UITwinAnimPathHelper* /*PathHelper*/) const { return 0; }
-	//virtual void UpdateArticulatedVehicles(float DeltaTime, bool bTimelineMode) {}
+	/** Supplies the path tool's playback clock to articulated connectors. PlaybackTime is either
+	 *  the absolute timeline time or the frame delta, as indicated by bTimelineMode. bReset asks
+	 *  the connector to rebase its playback-derived presentation state without advancing it. */
+	virtual void UpdateArticulatedVehicles(UITwinAnimPathHelper* /*PathHelper*/, float /*PlaybackTime*/,
+		float /*FrameDeltaTime*/, bool /*bTimelineMode*/, bool /*bReset*/) {}
 };

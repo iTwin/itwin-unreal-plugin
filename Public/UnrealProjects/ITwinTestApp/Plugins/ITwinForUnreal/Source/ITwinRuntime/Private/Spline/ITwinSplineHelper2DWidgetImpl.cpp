@@ -677,6 +677,8 @@ void UITwinSplineHelper2DWidgetImpl::OnSplinePointPicked(int32 PickedPointIndex)
 	else
 	{
 		ITwin::SelectSpline(SplineActor, PickedPointIndex, GetWorld());
+		// NB: the interactive move of the point is not started here: it is triggered by grabbing the
+		// 2D move gizmo shown around the selection (see ACarrot_GameMode::On2DGizmoPressed).
 	}
 }
 

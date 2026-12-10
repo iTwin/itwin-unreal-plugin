@@ -15,8 +15,10 @@
 
 class ACameraActor;
 
-namespace ITwin {
-	void StartBlendedCameraMovement(UWorld* World, const FTransform& NewCameraTransform, float BlendTime = 3.f);
+namespace ITwin
+{
+	ITWINRUNTIME_API void StartBlendedCameraMovement(UWorld* World,
+		const FTransform& NewCameraTransform, float BlendTime = 3.f);
 }
 
 UCLASS()

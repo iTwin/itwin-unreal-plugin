@@ -21,6 +21,7 @@
 struct FElementProperties;
 struct FIModelTestOptions;
 class UTexture2D;
+struct FSavedViewGroupInfo;
 
 UCLASS()
 class UIModelHeadlessTestsHelper : public UObject, public TTestHelperSingleton<UIModelHeadlessTestsHelper>
@@ -56,7 +57,16 @@ public:
 	void OnSavedViewDeleted(bool bSuccess, FString SavedViewId, FString Response);
 
 	UFUNCTION()
+	void OnSavedViewGroupAdded(bool bSuccess, FSavedViewGroupInfo const& SavedViewGroupInfo);
+
+	UFUNCTION()
+	void OnSavedViewAdded(bool bSuccess, FSavedViewInfo const& SavedViewInfo);
+
+	UFUNCTION()
 	void OnElementPropertiesRetrieved(bool bSuccess, const FElementProperties& ElementProps, const FString& ElementId);
+
+	UFUNCTION()
+	void OnConfirmLoadNewChangeset(FString IModelId, FString IModelName, FString NewChangesetId, FString NewChangesetName);
 
 	class FImpl;
 	FImpl& GetImpl() { return *Impl; }

@@ -782,7 +782,8 @@ bool UITwinClippingToolImpl::GetEffectTransform(EITwinClippingPrimitiveType Type
 
 	auto&& Geoloc = FITwinGeolocation::Get(*World);
 	// Always prefer using the geo-located geo-reference
-	ACesiumGeoreference const* GeoRef = Geoloc->GeoReference.IsValid()
+	bool const bHasGeolocatedGeoRef = Geoloc->GeoReference.IsValid();
+	ACesiumGeoreference const* GeoRef = bHasGeolocatedGeoRef
 		? Geoloc->GeoReference.Get() : Geoloc->LocalReference.Get();
 
 	switch (Type)
@@ -808,7 +809,9 @@ bool UITwinClippingToolImpl::GetEffectTransform(EITwinClippingPrimitiveType Type
 		if (PolygonInfo.GetSpline().IsValid())
 		{
 			AITwinSplineHelper const* Polygon = PolygonInfo.GetSpline().Get();
-			if (ensure(Polygon->GlobeAnchor))
+			// Prefer using the geolocated geo-reference if available, otherwise fall back to the
+			// globe anchor of the polygon.
+			if (!bHasGeolocatedGeoRef && ensure(Polygon->GlobeAnchor))
 			{
 				GeoRef = Polygon->GlobeAnchor->ResolveGeoreference();
 			}
@@ -853,7 +856,8 @@ void UITwinClippingToolImpl::TModifyEffectTransformation(FTransfoBuilderFunc con
 
 	// Always prefer using the geo-located geo-reference
 	auto&& Geoloc = FITwinGeolocation::Get(*World);
-	ACesiumGeoreference const* GeoRef = Geoloc->GeoReference.IsValid()
+	bool const bHasGeolocatedGeoRef = Geoloc->GeoReference.IsValid();
+	ACesiumGeoreference const* GeoRef = bHasGeolocatedGeoRef
 		? Geoloc->GeoReference.Get() : Geoloc->LocalReference.Get();
 
 	switch (Type)
@@ -893,7 +897,10 @@ void UITwinClippingToolImpl::TModifyEffectTransformation(FTransfoBuilderFunc con
 		if (PolygonInfo.GetSpline().IsValid())
 		{
 			AITwinSplineHelper* EditedSpline = PolygonInfo.GetSpline().Get();
-			if (ensure(EditedSpline->GlobeAnchor))
+
+			// Prefer using the geolocated geo-reference if available, otherwise fall back to the
+			// globe anchor of the polygon.
+			if (!bHasGeolocatedGeoRef && ensure(EditedSpline->GlobeAnchor))
 			{
 				GeoRef = EditedSpline->GlobeAnchor->ResolveGeoreference();
 			}

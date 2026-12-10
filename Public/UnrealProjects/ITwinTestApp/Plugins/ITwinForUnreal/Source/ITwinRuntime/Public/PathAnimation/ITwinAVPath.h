@@ -19,6 +19,14 @@ class ITWINRUNTIME_API AITwinAVPath : public AActor
 
 public:
 	virtual FTransform GetPathPosition(int32 /*HandleIndex*/, float /*DistanceCm*/) const { return FTransform(); }
+	/** Pose at DistanceCm of one point (section, coupling, axle...) of the vehicle whose reference point is at
+	 *  VehicleDistanceCm. Paths with ends override this so that all points of one vehicle lie on one continuous
+	 *  curve: same lap as the reference, linear extrapolation along the end tangents beyond the path ends.
+	 *  Must stay side-effect free (called concurrently from worker threads). Default: GetPathPosition. */
+	virtual FTransform GetPathPositionForVehicle(int32 HandleIndex, float DistanceCm, float /*VehicleDistanceCm*/) const
+	{
+		return GetPathPosition(HandleIndex, DistanceCm);
+	}
 	virtual float GetDistanceFromTime(int32 /*HandleIndex*/, float DeltaTime) const { return SpeedCmPerSec*DeltaTime; }
 	virtual float GetSpeed(int32 /*HandleIndex*/) const { return SpeedCmPerSec; }
 

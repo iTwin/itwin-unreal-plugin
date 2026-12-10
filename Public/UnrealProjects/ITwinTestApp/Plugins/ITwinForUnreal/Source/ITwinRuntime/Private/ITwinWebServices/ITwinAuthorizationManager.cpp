@@ -234,7 +234,20 @@ namespace
 			// having to keep track of the binding parameters (see UnbindRoute).
 			routeHandle->Port = Port;
 
-			routeHandle->Get() = FHttpServerModule::Get().GetHttpRouter(Port)
+			// Ask UE to fail (return null) if it cannot listen on the port, typically because another
+			// process already owns it: we must never wait for a redirect on a port we do not own.
+			// GetHttpRouter only tries to bind (and thus can only fail) once listeners are enabled:
+			// this also starts the listener of the route bound below.
+			FHttpServerModule::Get().StartAllListeners();
+			auto Router = FHttpServerModule::Get().GetHttpRouter(
+				static_cast<uint32>(Port), /*bFailOnBindFailure*/ true);
+			if (!Router.IsValid())
+			{
+				BE_LOGE("ITwinAPI", "Could not listen on port " << Port);
+				return false;
+			}
+
+			routeHandle->Get() = Router
 				->BindRoute(FHttpPath(redirectUriEndpoint.c_str()), requestsVerb,
 #if !UE_VERSION_OLDER_THAN(5, 5, 0)
 					FHttpRequestHandler::CreateLambda(
@@ -269,8 +282,7 @@ namespace
 			)
 #endif
 			);
-			FHttpServerModule::Get().StartAllListeners();
-			return true;
+			return routeHandle->IsValid();
 		}
 
 		virtual bool UnbindRoute(RouteHandlePtr const& routeHandlePtr) const override

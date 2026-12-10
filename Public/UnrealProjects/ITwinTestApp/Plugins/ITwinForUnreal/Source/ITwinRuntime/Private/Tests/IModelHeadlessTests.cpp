@@ -44,14 +44,11 @@ public:
 	FImpl(UIModelHeadlessTestsHelper& InOwner);
 	~FImpl() { Cleanup(); }
 	
-	virtual void FillTestInfo(FITwinExportInfo& OutExportInfo,
-		FString& OutSceneId,
-		std::filesystem::path& OutRelativeCacheFolder,
-		FInitOptions const& InOptions) const override;
+	virtual void FillTestInfo(FLoadingInput& OutLoadingInput, FInitOptions const& InOptions) const override;
 
 	virtual void BindEvents() override;
 	virtual void UnBindEvents() override;
-	virtual int32 ExpectedLoadEvents() const override;
+	virtual int32 ExpectedLoadEvents(size_t SubTestIndex) const override;
 
 private:
 	UIModelHeadlessTestsHelper& Owner;
@@ -74,22 +71,25 @@ UIModelHeadlessTestsHelper::FImpl::FImpl(UIModelHeadlessTestsHelper& InOwner)
 	}
 }
 
-void UIModelHeadlessTestsHelper::FImpl::FillTestInfo(FITwinExportInfo& OutExportInfo,
-	FString& OutSceneId,
-	std::filesystem::path& OutRelativeCacheFolder,
+void UIModelHeadlessTestsHelper::FImpl::FillTestInfo(FLoadingInput& OutLoadingInput,
 	FInitOptions const& InOptions) const
 {
+	auto& OutExportInfo = OutLoadingInput.IModelInfo;
 	if (bInGeoLocatedIModelTest)
 	{
+		OutLoadingInput.ServerShortname = "geo-located-iModel";
+
 		OutExportInfo.iTwinId = TEXT("cc04c77c-9da5-4699-873b-49dfaa074b5a");
 		OutExportInfo.iModelId = TEXT("e9464c5d-f40a-4443-8652-47677a7a1089");
 		OutExportInfo.DisplayName = TEXT("iModel for geo located test") + FString(InOptions.bUseLatestChangeset ? TEXT(" (latest changeset)") : TEXT(""));
-		OutSceneId = TEXT("9714861e-56cb-4bfb-a0a7-ce5b5ead6c6b");
+		OutLoadingInput.SceneId = TEXT("9714861e-56cb-4bfb-a0a7-ce5b5ead6c6b");
 
-		OutRelativeCacheFolder = "FunctionalTests/GeoLocatedStation";
+		OutLoadingInput.RelativeCacheFolder = "FunctionalTests/GeoLocatedStation";
 	}
 	else
 	{
+		OutLoadingInput.ServerShortname = "headless-iModel";
+
 		// Use the same iModel as in IModelRenderTest.
 		OutExportInfo.Id = InOptions.bDiscoverExport ? TEXT("") : TEXT("a4feb6ee-bb1c-40d3-8659-a1765b1d179d");
 		OutExportInfo.iTwinId = TEXT("5e15184e-6d3c-43fd-ad04-e28b4b39485e");
@@ -97,9 +97,9 @@ void UIModelHeadlessTestsHelper::FImpl::FillTestInfo(FITwinExportInfo& OutExport
 		OutExportInfo.DisplayName = TEXT("iModel for headless tests") + FString(InOptions.bUseLatestChangeset ? TEXT(" (latest changeset)") : TEXT(""));
 
 		// Use the default scene of this iTwin.
-		OutSceneId = InOptions.bDiscoverDefaultScene ? TEXT("") : TEXT("7e2059e4-8a48-4671-a67d-6da36d88d9bf");
+		OutLoadingInput.SceneId = InOptions.bDiscoverDefaultScene ? TEXT("") : TEXT("7e2059e4-8a48-4671-a67d-6da36d88d9bf");
 
-		OutRelativeCacheFolder = "FunctionalTests/IModelRender";
+		OutLoadingInput.RelativeCacheFolder = "FunctionalTests/IModelRender";
 	}
 	OutExportInfo.ChangesetId = InOptions.bUseLatestChangeset ? TEXT("latest") : TEXT("");
 }
@@ -138,11 +138,21 @@ void UIModelHeadlessTestsHelper::FImpl::UnBindEvents()
 }
 
 
-int32 UIModelHeadlessTestsHelper::FImpl::ExpectedLoadEvents() const
+int32 UIModelHeadlessTestsHelper::FImpl::ExpectedLoadEvents(size_t SubTestIndex) const
 {
-	return 2 /*iModel loaded + scene mapping filled*/
-		+ (bShouldLoadScene ? 1 : 0)
-		+ (CurrentOptions.bAutoLoadSavedViews ? 1 : 0);
+	switch (SubTestIndex)
+	{
+	case 0:
+		return 2 /*iModel loaded + scene mapping filled*/
+			+ (bShouldLoadScene ? 1 : 0)
+			+ (CurrentOptions.bAutoLoadSavedViews ? 1 : 0);
+	case 1:
+		// new changeset detection: just the iModel loading event is waited.
+		return 1;
+	default:
+		BE_ISSUE("unexpected sub-test index", SubTestIndex);
+		return 0;
+	}
 }
 
 
@@ -245,6 +255,39 @@ void UIModelHeadlessTestsHelper::OnSavedViewDeleted(bool bSuccess, FString Saved
 	OnExtraRequestResponseReceived();
 }
 
+void UIModelHeadlessTestsHelper::OnSavedViewGroupAdded(bool bSuccess, FSavedViewGroupInfo const& SavedViewGroupInfo)
+{
+	BE_ASSERT(bSuccess);
+	BE_ASSERT(SavedViewGroupInfo.DisplayName == TEXT("AdvViz Test"));
+	BE_ASSERT(SavedViewGroupInfo.Id == TEXT("AMJliDLjx-VNj42_8Kfon6VOGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ"));
+	BE_ASSERT(SavedViewGroupInfo.bShared == true);
+	BE_ASSERT(SavedViewGroupInfo.bReadOnly == false);
+
+	auto* IModel = Impl->GetIModel();
+	if (IModel && bSuccess)
+	{
+		IModel->AddSavedView(TEXT("View"), SavedViewGroupInfo.Id);
+
+		FITwinIOAsyncCallbackPtr AsyncCallback = Impl->GetAsyncCallback();
+		if (AsyncCallback)
+		{
+			AsyncCallback->OnRequestStarted();
+		}
+	}
+
+	OnExtraRequestResponseReceived();
+}
+
+void UIModelHeadlessTestsHelper::OnSavedViewAdded(bool bSuccess, FSavedViewInfo const& SavedViewInfo)
+{
+	BE_ASSERT(bSuccess);
+	BE_ASSERT(SavedViewInfo.DisplayName == TEXT("View"));
+	BE_ASSERT(SavedViewInfo.Id == TEXT("AGrdtcUYTg5FqKss8XdJofpOGBVePG39Q60E4otLOUhe6us8tR9FM0SUL-q9qcEdIQ"));
+	BE_ASSERT(SavedViewInfo.bShared == true);
+
+	OnExtraRequestResponseReceived();
+}
+
 void UIModelHeadlessTestsHelper::OnElementPropertiesRetrieved(bool bSuccess, const FElementProperties& ElementProps, const FString& ElementId)
 {
 	BE_ASSERT(bSuccess);
@@ -269,6 +312,38 @@ void UIModelHeadlessTestsHelper::OnElementPropertiesRetrieved(bool bSuccess, con
 	OnExtraRequestResponseReceived();
 }
 
+void UIModelHeadlessTestsHelper::OnConfirmLoadNewChangeset(FString IModelId, FString IModelName, FString NewChangesetId, FString NewChangesetName)
+{
+	BE_ASSERT(IModelId == TEXT("b53cebea-451f-4433-942f-eabda9c11d21"));
+	BE_ASSERT(IModelName == TEXT("UTF8_ADE_InstancesTest"));
+	BE_ASSERT(NewChangesetId == TEXT("c0e4e57d54bf87ed664ea49d1a45a93d3e92c0c6"));
+	BE_ASSERT(NewChangesetName == TEXT("#New beautiful changeset - Synchronized geometry and animation sequence."));
+
+	AITwinIModel* IModel = Impl->GetIModel();
+	if (ensure(IModel))
+	{
+		// While waiting for the user confirmation, a stray export response for the new changeset (e.g.
+		// coming from a concurrent export polling) must not load it.
+		FString const ExportIdBeforeConfirmation = IModel->GetExportID();
+		FITwinExportInfos StaleExportInfos;
+		StaleExportInfos.ExportInfos.Add(FITwinExportInfo{
+			.Id = TEXT("b4feeeee-bb1c-40d3-8659-a1765b1d179d"),
+			.Status = TEXT("Complete"),
+			.iModelId = IModelId,
+			.iTwinId = IModel->ITwinId,
+			.ChangesetId = NewChangesetId,
+			.MeshUrl = TEXT("https://stale.export/tileset.json") });
+		static_cast<FITwinDefaultWebServicesObserver*>(IModel)->OnExportInfosRetrieved(true, StaleExportInfos);
+		BE_ASSERT(IModel->GetExportID() == ExportIdBeforeConfirmation);
+		BE_ASSERT(IModel->GetSelectedChangeset() != NewChangesetId);
+
+		// Load the new changeset - here we first disable 4D querying, to avoid having to duplicate
+		// all responses.
+		IModel->SetSynchro4DAutoLoadSchedule(false);
+		IModel->OnLoadNewChangesetConfirmation(NewChangesetId, true);
+	}
+}
+
 
 DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FNUTWaitForAsyncIModelHeadlessTest, FITwinIOAsyncCallbackPtr, IModelHeadlessAsyncCallback);
 
@@ -281,6 +356,7 @@ bool FNUTWaitForAsyncIModelHeadlessTest::Update()
 	}
 	else
 	{
+		IModelHeadlessAsyncCallback->LogIfNeeded();
 		return false;
 	}
 }
@@ -333,7 +409,7 @@ bool FIModelHeadlessTest::RunTest(const FString& /*Parameters*/)
 
 		Helper.BindEvents();
 
-		Helper.SetTestCallback(
+		Helper.AddTestCallback(
 			[this, AsyncCallback,
 			IModel = TStrongObjectPtr<AITwinIModel>(IModel),
 			DecoHelper = TStrongObjectPtr<AITwinDecorationHelper>(DecoHelper)]()
@@ -428,8 +504,8 @@ bool FIModelHeadlessTest::RunTest(const FString& /*Parameters*/)
 
 					FBox AABB = UITwinUtilityLibrary::GetUnrealAxisAlignBoundingBox(Tileset);
 					UTEST_TRUE(TEXT("GetUnrealAxisAlignBoundingBox"), (bool)AABB.IsValid);
-					UTEST_EQUAL_TOLERANCE(TEXT("AABB Min"), AABB.Min, FVector(-51210.0402796, -51200.0402704, -51210.0805421), 1e-7);
-					UTEST_EQUAL_TOLERANCE(TEXT("AABB Max"), AABB.Max, FVector(51200.0402717, 51210.0402783, 51200.0805578), 1e-7);
+					UTEST_EQUAL_TOLERANCE(TEXT("AABB Min"), AABB.Min, FVector(-51210.0402796, -51200.0402704, -51210.0805421), 1e-7f);
+					UTEST_EQUAL_TOLERANCE(TEXT("AABB Max"), AABB.Max, FVector(51200.0402717, 51210.0402783, 51200.0805578), 1e-7f);
 				}
 
 				const FProjectExtents* Extents = IModel->GetProjectExtents();
@@ -449,11 +525,11 @@ bool FIModelHeadlessTest::RunTest(const FString& /*Parameters*/)
 					auto const Location = IModelTsf.GetLocation();
 					auto const Rotator = IModelTsf.Rotator();
 					auto const Scale = IModelTsf.GetScale3D();
-					UTEST_EQUAL_TOLERANCE(TEXT("IModel Location"), Location, FVector(-6667.5975038, 7939.4499217, -9044.4565289), 1e-7);
+					UTEST_EQUAL_TOLERANCE(TEXT("IModel Location"), Location, FVector(-6667.5975038, 7939.4499217, -9044.4565289), 1e-7f);
 					UTEST_EQUAL_TOLERANCE(TEXT("IModel Pitch"), Rotator.Pitch, 0.0, 1e-7);
 					UTEST_EQUAL_TOLERANCE(TEXT("IModel Yaw"), Rotator.Yaw, -90.0, 1e-7);
 					UTEST_EQUAL_TOLERANCE(TEXT("IModel Roll"), Rotator.Roll, -45.0, 1e-7);
-					UTEST_EQUAL_TOLERANCE(TEXT("IModel Scale"), Scale, FVector(-100., 100., 100.), 1e-7);
+					UTEST_EQUAL_TOLERANCE(TEXT("IModel Scale"), Scale, FVector(-100., 100., 100.), 1e-7f);
 				}
 
 				IModel->ShowConstructionData(false);
@@ -577,7 +653,8 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 		.bUseLatestChangeset = true,
 		.bDiscoverExport = true,
 		.bDiscoverDefaultScene = true,
-		.bAutoLoadSavedViews = true }))
+		.bAutoLoadSavedViews = true,
+		.bAutoRefreshChangesets = true }))
 	{
 		return false;
 	}
@@ -596,7 +673,7 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 
 		Helper.BindEvents();
 
-		Helper.SetTestCallback(
+		Helper.AddTestCallback(
 			[this, AsyncCallback,
 			IModel = TStrongObjectPtr<AITwinIModel>(IModel),
 			DecoHelper = TStrongObjectPtr<AITwinDecorationHelper>(DecoHelper)]()
@@ -611,6 +688,8 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 				UTEST_EQUAL(TEXT("GetActorLabel"), IModel->GetActorLabel(), FString(TEXT("UTF8_ADE_InstancesTest")));
 				// Scene ID retrieved by looking for the default scene name.
 				UTEST_EQUAL(TEXT("GetSceneID"), DecoHelper->GetSceneID(), FString(TEXT("b0814356-cbf0-4c4f-8f05-02a636cefa2d")));
+
+				UIModelHeadlessTestsHelper& HelperObject = UIModelHeadlessTestsHelper::Instance();
 
 				// Saved views
 				UTEST_TRUE(TEXT("Has loaded saved views"), IModel->AreSavedViewsLoaded());
@@ -627,13 +706,10 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 					UTEST_EQUAL(TEXT("Saved view 002 Name"), SV_002->DisplayName, FString(TEXT("view 002")));
 					UTEST_EQUAL(TEXT("Saved view 003 Name"), SV_003->DisplayName, FString(TEXT("view 003")));
 				}
-
 				if (SV_001)
 				{
 					// Test requests on a saved view. Each one will add an additional request to the queue,
 					// so we need to call OnRequestStarted.
-
-					UIModelHeadlessTestsHelper& HelperObject = UIModelHeadlessTestsHelper::Instance();
 					SV_001->RetrievedInfoEvent.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewInfoRetrieved);
 					SV_001->UpdateSavedView();
 					AsyncCallback->OnRequestStarted();
@@ -653,17 +729,51 @@ bool FIModelLatestChangesetTest::RunTest(const FString& /*Parameters*/)
 
 					// Same for deletion. In practice, we should not be deleting the saved view while
 					// requests to get/modify it are in progress...
-					// Not that the event is forwarded to the parent iModel
+					// Note that the event is forwarded to the parent iModel.
 					IModel->GetMutableWebServices()->OnDeleteSavedViewComplete
 						.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewDeleted);
 					SV_001->DeleteSavedView();
 					AsyncCallback->OnRequestStarted();
 				}
 
+				// Add a saved view group and then a saved view to it.
+				IModel->SavedViewGroupAdded.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewGroupAdded);
+				IModel->SavedViewAdded.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnSavedViewAdded);
+				IModel->AddSavedViewGroup(TEXT("AdvViz Test"));
+				AsyncCallback->OnRequestStarted();
 				return true;
 			};
 
-			ValidateLoadedIModel();
+			if (ValidateLoadedIModel())
+			{
+				UIModelHeadlessTestsHelper& HelperObject = UIModelHeadlessTestsHelper::Instance();
+
+				// Bind the new changeset event to the helper object, so that it can be handled in the test.
+				IModel->ConfirmLoadNewChangeset.AddUniqueDynamic(&HelperObject, &UIModelHeadlessTestsHelper::OnConfirmLoadNewChangeset);
+
+				// Modify the mock server so that the auto-refresh detects a new changeset.
+				HelperObject.GetImpl().RedirectMockServerResponse(
+					"56d8aa50361e7894", "new_changeset");
+				// Wait for the auto-refresh to detect the new changeset.
+				AsyncCallback->OnRequestStarted();
+			}
+
+			AsyncCallback->OnRequestDone();
+		});
+
+		// Add a second callback to test the automatic refresh of the latest changeset.
+		Helper.AddTestCallback(
+			[this, AsyncCallback,
+			IModel = TStrongObjectPtr<AITwinIModel>(IModel),
+			DecoHelper = TStrongObjectPtr<AITwinDecorationHelper>(DecoHelper)]()
+		{
+			auto const ValidateNewChangeset = [&]() -> bool
+			{
+				UTEST_EQUAL(TEXT("GetSelectedChangeset"), IModel->GetSelectedChangeset(), FString(TEXT("c0e4e57d54bf87ed664ea49d1a45a93d3e92c0c6")));
+				UTEST_EQUAL(TEXT("GetExportID"), IModel->GetExportID(), FString(TEXT("b4feeeee-bb1c-40d3-8659-a1765b1d179d")));
+				return true;
+			};
+			ValidateNewChangeset();
 
 			AsyncCallback->OnRequestDone();
 		});
@@ -722,7 +832,7 @@ bool FIModelGeoLocatedTest::RunTest(const FString& /*Parameters*/)
 
 		Helper.BindEvents();
 
-		Helper.SetTestCallback(
+		Helper.AddTestCallback(
 			[this, AsyncCallback,
 			IModel = TStrongObjectPtr<AITwinIModel>(IModel),
 			DecoHelper = TStrongObjectPtr<AITwinDecorationHelper>(DecoHelper)]()

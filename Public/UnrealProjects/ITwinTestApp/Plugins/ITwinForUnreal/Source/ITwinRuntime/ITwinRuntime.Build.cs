@@ -18,7 +18,8 @@ public class ITwinRuntime : ModuleRules
 
 	public ITwinRuntime(ReadOnlyTargetRules Target) : base(Target)
 	{
-		bWarningsAsErrors = true;
+        // See comment in Public/CMake/BuildConfiguration.xml.in
+        //bWarningsAsErrors = true;
 		new CommandLineArguments(System.Environment.GetCommandLineArgs()).ApplyTo(this);
 		Logger.LogInformation($"bBeUseUnity {GetType().Name} = {bBeUseUnity}");
 		bUseUnity = bBeUseUnity;
@@ -49,7 +50,8 @@ public class ITwinRuntime : ModuleRules
 			"SDKCore",
 			"Slate",
 			"SlateCore",
-            "UMG",
+			"Sockets",
+			"UMG",
             "UE5Coro",
 		});
 		if (Target.Version.MinorVersion == 5) // ie Unreal 5.5

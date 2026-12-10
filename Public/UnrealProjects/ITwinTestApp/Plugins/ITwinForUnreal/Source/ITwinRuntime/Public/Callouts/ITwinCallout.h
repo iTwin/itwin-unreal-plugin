@@ -62,12 +62,12 @@ public:
 	UPROPERTY(BlueprintAssignable)
 	FOnCalloutChangeText OnTextChanged;
 
-	static void EnableVR();
+	static void EnableVR(bool bEnable = true);
 
 	static bool VRMode() { return bVRMode; }
 
 	bool UseWorldSpaceWidgets() const { return bUseWorldSpaceWidgets; }
-	void SetUseWorldSpaceWidgets(bool bInUseWorldSpaceWidgets) { bUseWorldSpaceWidgets = bInUseWorldSpaceWidgets; }
+	void SetUseWorldSpaceWidgets(bool bInUseWorldSpaceWidgets);
 
 	/// Set a custom font to use for the on-screen representation of the callouts.
 	static void SetCustomFontObject(const UObject* InFontObject);
@@ -77,6 +77,16 @@ public:
 	static EITwinCalloutColor ColorThemeToEnum(const std::string& Color);
 	static EITwinCalloutMode DisplayModeToEnum(const std::string& Mode);
 	static FLinearColor ColorThemeToBackgroundColor(EITwinCalloutColor Color);
+
+	class [[nodiscard]] ITWINRUNTIME_API FInteractionDisablerScope
+	{
+	public:
+		FInteractionDisablerScope(UWorld* InWorld);
+		~FInteractionDisablerScope();
+
+	private:
+		TWeakObjectPtr<UWorld> World;
+	};
 
 
 	AITwinCallout();
@@ -137,6 +147,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Interface")
 	void EnableButtonInteractions(bool bEnable);
 
+	/// Returns the current interaction state requested for this callout.
+	UFUNCTION(BlueprintCallable, Category = "Interface")
+	bool IsInteractionEnabled() const { return bButtonInteractionsEnabled; }
+
 	/// Applies current display settings (text, colors, font, mode) to the given widget.
 	void ConfigureWidget(UITwin2DCalloutWidgetImpl* Widget) const;
 
@@ -182,6 +196,7 @@ private:
 	void UpdateDisplay();
 	void OnModeChanged();
 
+	static void EnableButtonInteractionsAllCallouts(UWorld* InWorld, bool bEnable);
 
 protected:
 	UPROPERTY()
@@ -201,7 +216,8 @@ protected:
 
 private:
 	static bool bVRMode;
-	bool bUseWorldSpaceWidgets = true;
+	bool bUseWorldSpaceWidgets = false;
+	bool bButtonInteractionsEnabled = true;
 
 	UPROPERTY(VisibleDefaultsOnly, Category = Interface)
 	USceneComponent* Root = nullptr;
@@ -211,4 +227,6 @@ private:
 
 	UPROPERTY(VisibleDefaultsOnly, Category = Interface)
 	UITwin2DCalloutWidgetImpl* OnScreen = nullptr;
+
+	static int32 InteractionDisablerCount;
 };

@@ -35,6 +35,10 @@ public:
 	void SetId(int inId);
 	int GetId() const { return id; }
 
+	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnPinButtonPressedEvent, int32, AnnotationId);
+	UPROPERTY(BlueprintAssignable)
+	FOnPinButtonPressedEvent OnPinButtonPressedEvent;
+
 protected:
 	virtual void DoBuildOnScreenWidget() override;
 
@@ -44,6 +48,10 @@ protected:
 	virtual void OnNameModified(const FString& InName) override;
 	virtual void OnTextModified(const FText& InText) override;
 	virtual void OnFontSizeModified(int32 InFontSize) override;
+
+private:
+	UFUNCTION()
+	void HandlePinButtonPressed();
 
 private:
 	int id = 0;

@@ -44,7 +44,7 @@ public:
 
 	// --- Values fed back to the controller ---
 	std::optional<bool> DisplayGoogleTilesValue = std::make_optional(true);
-	std::optional<std::array<double, 3>> GeolocationFromUIValue;
+	std::optional<FCartographicOrigin> GeolocationFromUIValue;
 
 	virtual std::optional<bool> DisplayGoogleTiles() const override
 	{
@@ -71,7 +71,7 @@ private:
 		LastLocationSet = { Latitude, Longitude, Elevation };
 	}
 
-	virtual std::optional<std::array<double, 3>> GetGeolocationFromUI() const override
+	virtual std::optional<FCartographicOrigin> GetGeolocationFromUI() const override
 	{
 		++GetGeolocationFromUICount;
 		return GeolocationFromUIValue;

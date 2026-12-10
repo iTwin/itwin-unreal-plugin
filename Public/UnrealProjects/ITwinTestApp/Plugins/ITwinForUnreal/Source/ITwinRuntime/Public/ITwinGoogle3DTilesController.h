@@ -11,6 +11,10 @@
 #include <GameFramework/Actor.h>
 #include <array>
 #include <optional>
+#include <ITwinRuntime/Private/Compil/BeforeNonUnrealIncludes.h>
+#	include <SDK/Core/ITwinAPI/ITwinSceneGeoLocation.h>
+#include <ITwinRuntime/Private/Compil/AfterNonUnrealIncludes.h>
+
 #include <ITwinGoogle3DTilesController.generated.h>
 
 
@@ -22,6 +26,8 @@ class ITWINRUNTIME_API AITwinGoogle3DTilesController : public AActor
 {
 	GENERATED_BODY()
 public:
+	using FCartographicOrigin = AdvViz::SDK::CartographicOrigin;
+
 	static AITwinGoogle3DTilesController* GetInstance(UWorld* World);
 	static void SetInstance(AITwinGoogle3DTilesController* InInstance);
 
@@ -83,8 +89,8 @@ private:
 	virtual void On3DMapLocationSet(double Latitude, double Longitude, double Elevation);
 	virtual void OnGoogleTilesLoaded() {}
 
-	virtual std::optional<std::array<double, 3>> GetGeolocationFromUI() const { return std::nullopt; }
-	virtual void SetGeolocationInUI(double latitude, double longitude, double elevation, bool bEnable) {
+	virtual std::optional<FCartographicOrigin> GetGeolocationFromUI() const { return std::nullopt; }
+	virtual void SetGeolocationInUI(double Latitude, double Longitude, double Elevation, bool bEnable) {
 		// Default implementation does nothing. Derived classes can override this to update the UI with the
 		// new geolocation.
 	}

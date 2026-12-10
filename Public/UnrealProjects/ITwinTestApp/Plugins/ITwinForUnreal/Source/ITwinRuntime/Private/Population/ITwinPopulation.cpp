@@ -18,12 +18,13 @@
 
 #include <Blueprint/WidgetLayoutLibrary.h>
 #include <DrawDebugHelpers.h>
-#include "Engine/StaticMesh.h"
-#include "Engine/StaticMeshActor.h"
+#include <Engine/StaticMesh.h>
+#include <Engine/StaticMeshActor.h>
+#include <EngineUtils.h> // for TActorIterator
 #include <HttpModule.h>
 #include <Interfaces/IHttpResponse.h>
-#include "Kismet/GameplayStatics.h"
-#include "Kismet/KismetSystemLibrary.h"
+#include <Kismet/GameplayStatics.h>
+#include <Kismet/KismetSystemLibrary.h>
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -254,6 +255,8 @@ struct AITwinPopulation::FImpl
 	bool bBeingTransformed_ = false;
 	// Error messages that occurred during the loading of this population (e.g. missing assets, etc.)
 	TArray<FString> LoadingErrors;
+	// Display name of the asset used to create this population.
+	FString DisplayName;
 
 
 	AdvViz::SDK::RefID GetGpId() const
@@ -404,6 +407,45 @@ AITwinPopulation* AITwinPopulation::CreatePopulation(const UObject* WorldContext
 	return Population;
 }
 
+/*static*/ void AITwinPopulation::EnableCollisions(UWorld* InWorld,
+	std::optional<bool> EnableForObjectsOpt,
+	std::optional<bool> EnableForClippingOpt)
+{
+	// If both options are not set, this is a no-op...
+	if (!ensureMsgf(EnableForObjectsOpt || EnableForClippingOpt,
+		TEXT("At least one of EnableForObjectsOpt or EnableForClippingOpt must be provided.")))
+	{
+		return;
+	}
+
+	if (!InWorld)
+	{
+		BE_LOGE("AITwinPopulation", "EnableCollisions: InWorld is null");
+		return;
+	}
+	// Distinguish between cutout (clipping primitives) and other populations.
+	ECollisionEnabled::Type const CollisionType_Standard = EnableForObjectsOpt.value_or(false)
+		? ECollisionEnabled::QueryOnly
+		: ECollisionEnabled::NoCollision;
+	ECollisionEnabled::Type const CollisionType_Clipping = EnableForClippingOpt.value_or(false)
+		? ECollisionEnabled::QueryOnly
+		: ECollisionEnabled::NoCollision;
+	for (TActorIterator<AITwinPopulation> It(InWorld); It; ++It)
+	{
+		if (It->IsClippingPrimitive())
+		{
+			if (EnableForClippingOpt)
+				It->SetCollisionEnabled(CollisionType_Clipping);
+		}
+		else
+		{
+			if (EnableForObjectsOpt)
+				It->SetCollisionEnabled(CollisionType_Standard);
+		}
+	}
+}
+
+
 AITwinPopulation::AITwinPopulation()
 	: Impl(MakePimpl<FImpl>())
 {
@@ -455,10 +497,17 @@ FBox AITwinPopulation::GetMasterMeshBoundingBox() const
 
 FBoxSphereBounds AITwinPopulation::GetMasterMeshBounds() const
 {
-	FBoxSphereBounds Bounds;
+	FBoxSphereBounds Bounds(ForceInit);
+	bool bHasBounds = false;
 	for (auto const& FoliageComp : FoliageComponents)
 	{
-		Bounds = Bounds + FoliageComp.GetMasterMeshBounds();
+		if (!FoliageComp.MasterMesh)
+			continue;
+		// Seed from actual geometry, not an uninitialized box or the world origin:
+		// static population meshes need not be centered on their placement pivot.
+		const FBoxSphereBounds MeshBounds = FoliageComp.GetMasterMeshBounds();
+		Bounds = bHasBounds ? Bounds + MeshBounds : MeshBounds;
+		bHasBounds = true;
 	}
 	return Bounds;
 }
@@ -467,6 +516,11 @@ FString AITwinPopulation::GetAssetPath() const
 {
 	// Only valid after decoObjectRef is set.
 	return UTF8_TO_TCHAR(decoObjectRef.c_str());
+}
+
+const FString& AITwinPopulation::GetAssetDisplayName() const
+{
+	return Impl->DisplayName;
 }
 
 const TArray<FString>& AITwinPopulation::GetLoadingErrors() const
@@ -756,6 +810,7 @@ void AITwinPopulation::SetSelectedInstanceIndex(int32 InstanceIndex)
 		return;
 	if (HasSelectedInstance())
 	{
+		// The previously selected instance is no longer selected.
 		SetInstanceSelectedUEOnly(this->SelectedInstanceIndex, false);
 		this->SelectedInstanceIndex = INDEX_NONE;
 	}
@@ -763,6 +818,38 @@ void AITwinPopulation::SetSelectedInstanceIndex(int32 InstanceIndex)
 		&& ensure(SetInstanceSelectedUEOnly(InstanceIndex, true)))
 	{
 		this->SelectedInstanceIndex = InstanceIndex;
+	}
+}
+
+void AITwinPopulation::SetHoveredInstanceIndex(int32 InstanceIndex)
+{
+	// For now, we only handle one hovered instance at a given time.
+	if (this->HoveredInstanceIndex == InstanceIndex)
+		return;
+	if (HasHoveredInstance())
+	{
+		// The previously hovered instance is no longer hovered (but could still be selected).
+		SetInstanceSelectionFloatValue(this->HoveredInstanceIndex,
+			this->SelectedInstanceIndex == this->HoveredInstanceIndex ? 1.0f : 0.0f);
+		this->HoveredInstanceIndex = INDEX_NONE;
+	}
+	if (InstanceIndex != INDEX_NONE
+		&& ensure(SetInstanceSelectionFloatValue(InstanceIndex,
+			this->SelectedInstanceIndex == InstanceIndex ? 1.0f : 0.5f)))
+	{
+		this->HoveredInstanceIndex = InstanceIndex;
+	}
+}
+
+void AITwinPopulation::ResetSelectionAndHovering()
+{
+	if (HasSelectedInstance())
+	{
+		SetSelectedInstanceIndex(INDEX_NONE);
+	}
+	if (HasHoveredInstance())
+	{
+		SetHoveredInstanceIndex(INDEX_NONE);
 	}
 }
 
@@ -908,7 +995,10 @@ int32 AITwinPopulation::AddInstance(const FTransform& Transform, EAddInstanceCon
 	{
 		ueInstanceInfo.transform = BaseTransform * Transform;
 	}
-	ueInstanceInfo.colorShift = GetRandomColorShift(objectType);
+	static FVector colorShift(0.0, 0.0, 0.0);
+	if (Context != EAddInstanceContext::Copy)
+		colorShift = GetRandomColorShift(objectType);
+	ueInstanceInfo.colorShift = colorShift;
 	ueInstanceInfo.name = TEXT("inst");
 
 	// Add an UE instance and apply the transform and color shift
@@ -1030,11 +1120,11 @@ void AITwinPopulation::RemoveInstance(int32 instIndex)
 		ClippingActor->BeforeRemoveClippingInstances(objectType, { instIndex });
 	}
 
-	// Clear selection if any instance is removed (even if the removed instance is not selected, as the
+	// Clear selection/hover if any instance is removed (even if the removed instance is not selected, as the
 	// removal might modify indices...)
-	if (HasSelectedInstance() && instIndex >= 0)
+	if (instIndex >= 0)
 	{
-		SetSelectedInstanceIndex(INDEX_NONE);
+		ResetSelectionAndHovering();
 	}
 
 	bool bValidIndex = false;
@@ -1093,11 +1183,8 @@ void AITwinPopulation::RemoveInstances(TArray<int32>& InstanceIndices)
 		ClippingActor->BeforeRemoveClippingInstances(objectType, InstanceIndices);
 	}
 
-	// Clear selection if any instance is removed.
-	if (HasSelectedInstance())
-	{
-		SetSelectedInstanceIndex(INDEX_NONE);
-	}
+	// Clear selection/hover if any instance is removed.
+	ResetSelectionAndHovering();
 
 	std::optional<bool> UseRemoveAtSwapOpt;
 	for (auto& FoliageComp : FoliageComponents)
@@ -1278,6 +1365,8 @@ void AITwinPopulation::SetObjectRef(const std::string& objRef)
 
 			// For vehicles, color variations are fully applied, as they were
 			// selected to be credible (we don't want intermediate values).
+			// Material slots explicitly overriding ColorVariationIntensity to 0
+			// (eg. converted 'carpaint' without 'colorvariation') are left untouched.
 			SetColorVariationIntensity(1.f);
 		}
 	}
@@ -1300,8 +1389,8 @@ void AITwinPopulation::SetObjectRef(const std::string& objRef)
 		BaseTransform.MultiplyScale3D(FVector(10.0));
 	}
 
-#if WITH_EDITOR
-	// Update name for Editor
+
+	// Build name for display purposes
 	std::string shortName = objRef;
 	auto const sepPos = objRef.find_last_of("/\\");
 	if (sepPos != std::string::npos)
@@ -1315,7 +1404,10 @@ void AITwinPopulation::SetObjectRef(const std::string& objRef)
 		}
 		shortName = objRef.substr(nameStart, shortNameSize);
 	}
-	SetActorLabel(UTF8_TO_TCHAR(shortName.c_str()));
+	Impl->DisplayName = UTF8_TO_TCHAR(shortName.c_str());
+
+#if WITH_EDITOR
+	SetActorLabel(Impl->DisplayName);
 #endif
 }
 
@@ -1360,6 +1452,34 @@ FString AITwinPopulation::GetObjectTypeName() const
 	}
 }
 
+namespace
+{
+	/// Returns true if the material slot is opted out of color variation, ie. its non-dynamic material
+	/// instance chain explicitly overrides ColorVariationIntensity to 0 (converted content does this for
+	/// e.g. 'carpaint' materials lacking the 'colorvariation' tag). The nearest explicit override wins.
+	/// Dynamic instances are skipped, so that runtime values (eg. set by SetColorVariationIntensity)
+	/// never change whether a slot is driven or not.
+	bool IsColorVariationOptedOut(UMaterialInterface const* Material)
+	{
+		static const FName ParamName(TEXT("ColorVariationIntensity"));
+		for (auto const* MatInst = Cast<UMaterialInstance const>(Material); MatInst;
+			MatInst = Cast<UMaterialInstance const>(MatInst->Parent.Get()))
+		{
+			if (MatInst->IsA<UMaterialInstanceDynamic>())
+				continue;
+			for (FScalarParameterValue const& Value : MatInst->ScalarParameterValues)
+			{
+				if (Value.ParameterInfo.Name == ParamName
+					&& Value.ParameterInfo.Association == EMaterialParameterAssociation::GlobalParameter)
+				{
+					return FMath::IsNearlyZero(Value.ParameterValue);
+				}
+			}
+		}
+		return false;
+	}
+}
+
 float AITwinPopulation::GetColorVariationIntensity() const
 {
 	auto const* meshComp = FoliageComponents.IsEmpty()
@@ -1370,7 +1490,8 @@ float AITwinPopulation::GetColorVariationIntensity() const
 	{
 		UMaterialInterface const* mat = meshComp->GetMaterial(i);
 		UMaterialInstance const* matInst = Cast<UMaterialInstance const>(mat);
-		if (matInst) // editable parameters are only in material instances
+		// editable parameters are only in material instances; opted-out slots are not driven
+		if (matInst && !IsColorVariationOptedOut(matInst))
 		{
 			float colorVariationIntensity = 0.f;
 			FHashedMaterialParameterInfo paramInfo(FName(TEXT("ColorVariationIntensity")));
@@ -1395,7 +1516,8 @@ void AITwinPopulation::SetColorVariationIntensity(const float& Intensity)
 			UMaterialInterface* mat = meshComp->GetMaterial(i);
 			UMaterialInstance* matInst = Cast<UMaterialInstance>(mat);
 
-			if (matInst) // editable parameters are only in material instances
+			// editable parameters are only in material instances; opted-out slots are left untouched
+			if (matInst && !IsColorVariationOptedOut(matInst))
 			{
 				UMaterialInstanceDynamic* mtlInstDyn = Cast<UMaterialInstanceDynamic>(mat);
 				if (!mtlInstDyn)

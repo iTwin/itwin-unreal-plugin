@@ -7,6 +7,7 @@
 +--------------------------------------------------------------------------------------*/
 
 #include <PathAnimation/BakedAnimKeyFrames.h>
+#include <PathAnimation/PathAnimSampling.h>
 #include <Spline/ITwinSplineHelper.h>
 #include <Components/SplineComponent.h>
 #include <Math/UEMathConversion.h>
@@ -27,6 +28,75 @@ float UBakedAnimKeyFrames::BakedFramesStep = 50.f; // 50 cm between the baked fr
 
 namespace PathAnimHelpers
 {
+bool SelectRoadHit(FVector const& SplinePosition, TArray<FHitResult> const& IModelHits,
+	FHitResult const& SurfaceHit, std::optional<double> const& PreviousHeightOffset, FHitResult& OutHit)
+{
+	constexpr double MaxHeightOffsetChange = 100.;
+	OutHit = FHitResult();
+	auto IsCompatible = [&](FHitResult const& Hit)
+		{
+			if (!Hit.bBlockingHit || Hit.ImpactPoint.ContainsNaN())
+				return false;
+			double const HeightOffset = Hit.ImpactPoint.Z - SplinePosition.Z;
+			return !PreviousHeightOffset
+					|| FMath::Abs(HeightOffset - *PreviousHeightOffset) <= MaxHeightOffsetChange;
+		};
+	double BestScore = TNumericLimits<double>::Max();
+	for (FHitResult const& Hit : IModelHits)
+	{
+		if (!IsCompatible(Hit) || Hit.ImpactNormal.ContainsNaN() || Hit.ImpactNormal.Z <= 0.)
+			continue;
+		double const Score = FMath::Abs(Hit.ImpactPoint.Z - SplinePosition.Z
+			- PreviousHeightOffset.value_or(0.));
+		if (Score < BestScore)
+		{
+			BestScore = Score;
+			OutHit = Hit;
+		}
+	}
+	if (!OutHit.bBlockingHit && IsCompatible(SurfaceHit))
+		OutHit = SurfaceHit;
+	return OutHit.bBlockingHit;
+}
+
+int32 InterpolateGroundFallbackHeights(TArray<FTransform>& Frames, TArray<bool> const& GroundFallbacks)
+{
+	if (Frames.Num() != GroundFallbacks.Num())
+		return 0;
+	int32 RepairedCount = 0;
+	int32 PreviousValidIndex = INDEX_NONE;
+	for (int32 FrameIndex = 0; FrameIndex < Frames.Num(); ++FrameIndex)
+	{
+		if (GroundFallbacks[FrameIndex])
+			continue;
+		if (PreviousValidIndex != INDEX_NONE && FrameIndex > PreviousValidIndex + 1)
+		{
+			double TotalDistance = 0.;
+			for (int32 Index = PreviousValidIndex + 1; Index <= FrameIndex; ++Index)
+			{
+				FVector const Delta = Frames[Index].GetLocation() - Frames[Index - 1].GetLocation();
+				TotalDistance += FVector2D(Delta.X, Delta.Y).Size();
+			}
+			double Distance = 0.;
+			double const StartHeight = Frames[PreviousValidIndex].GetLocation().Z;
+			double const EndHeight = Frames[FrameIndex].GetLocation().Z;
+			for (int32 Index = PreviousValidIndex + 1; Index < FrameIndex; ++Index)
+			{
+				FVector const Delta = Frames[Index].GetLocation() - Frames[Index - 1].GetLocation();
+				Distance += FVector2D(Delta.X, Delta.Y).Size();
+				double const Alpha = TotalDistance > 0. ? Distance / TotalDistance
+					: static_cast<double>(Index - PreviousValidIndex) / (FrameIndex - PreviousValidIndex);
+				FVector Location = Frames[Index].GetLocation();
+				Location.Z = FMath::Lerp(StartHeight, EndHeight, Alpha);
+				Frames[Index].SetLocation(Location);
+				++RepairedCount;
+			}
+		}
+		PreviousValidIndex = FrameIndex;
+	}
+	return RepairedCount;
+}
+
 bool FindHeight(UWorld* World, const FVector& InPos, float& OutHeight, FVector& OutNormal, float maxHeight = 1000)
 {
 	// Raycast from above to below the point
@@ -75,6 +145,19 @@ bool FindHeight(UWorld* World, const FVector& InPos, float& OutHeight, FVector& 
 	return false;
 }
 
+AITwinSplineHelper* FindAnimationSpline(UWorld* World, const AdvViz::SDK::RefID& SplineId)
+{
+	if (!World)
+		return nullptr;
+	for (TActorIterator<AITwinSplineHelper> It(World); It; ++It)
+	{
+		auto splineInst = It->GetAVizSpline()->GetRAutoLock();
+		if (splineInst->GetId() == SplineId)
+			return *It;
+	}
+	return nullptr;
+}
+
 bool HasCurvedIntervals(const USplineComponent* Spline)
 {
 	const float DirectionTolerance = 0.9999f;
@@ -116,113 +199,159 @@ bool IsValidSpline(const FSplineCurves& SplineCurves)
 	return IsValidSplineLength(SplineCurves.GetSplineLength());
 }
 
-void SampleSpline(const FSplineCurves& SplineCurves, FTransform ComponentToWorld, float SamplingStep, TArray<FVector> &OutPositions, TArray<FVector>& OutDirections)
+float SampleSpline(const FSplineCurves& Curves, const FTransform& ComponentToWorld, float SamplingStep,
+	const FVector* DefaultUp, TArray<FPathSample>& OutSamples)
 {
-	float SplineLength = SplineCurves.GetSplineLength();
-	OutPositions.SetNumUninitialized(FMath::CeilToInt(SplineLength / SamplingStep) + 1);
-	OutDirections.SetNumUninitialized(FMath::CeilToInt(SplineLength / SamplingStep) + 1);
-	float Distance = 0.0f;
-	int Index = 0;
-	while (true)
+	OutSamples.Reset();
+	if (SamplingStep <= 0.f || Curves.Position.Points.Num() < 2)
+		return 0.f;
+
+	// Rebuild only the distance table, preserving all snapshot tangents and loop keys.
+	FInterpCurveFloat ReparamTable;
+	ReparamTable.bIsLooped = Curves.ReparamTable.bIsLooped;
+	ReparamTable.LoopKeyOffset = Curves.ReparamTable.LoopKeyOffset;
+	const bool bClosed = Curves.Position.bIsLooped;
+	const int32 NumSegments = Curves.Position.Points.Num() - (bClosed ? 0 : 1);
+	float Length = 0.f;
+	for (int32 Segment = 0; Segment < NumSegments; ++Segment)
 	{
-		const float InputKey = SplineCurves.ReparamTable.Eval(Distance);
-		OutPositions[Index] = ComponentToWorld.TransformPosition(SplineCurves.Position.Eval(InputKey));
-		OutDirections[Index] = ComponentToWorld.TransformVectorNoScale(SplineCurves.Position.EvalDerivative(InputKey)).GetSafeNormal();
-
-		//if (OutDirections[Index].IsNearlyZero())
-		//{
-		//	// The tangents of the first and last points can be 0. In this case we
-		//	// compute forward direction from nearby input keys.
-		//	const float DeltaKey = 0.001f;
-		//	const float Key0 = FMath::Max(0.0f, InputKey - DeltaKey);
-		//	const float Key1 = FMath::Min(static_cast<float>(SplineCurves.Position.Points.Num() - 1), InputKey + DeltaKey);
-		//	OutDirections[Index] = (SplineCurves.Position.Eval(Key1) - SplineCurves.Position.Eval(Key0)).GetSafeNormal();
-		//}
-
-		Index++;
-
-		if (Distance >= SplineLength)
-			break;
-		Distance += SamplingStep;
+		const float SegmentLength = Curves.GetSegmentLength(Segment, 1.f, bClosed, ComponentToWorld.GetScale3D());
+		if (!FMath::IsFinite(SegmentLength) || SegmentLength < 0.f || Length + SegmentLength > 2000000.f)
+			return 0.f;
+		const int32 Steps = FMath::CeilToInt(FMath::Clamp(SegmentLength / 25.f, 10.f, 2000.f));
+		for (int32 Step = 0; Step < Steps; ++Step)
+		{
+			const float Param = static_cast<float>(Step) / Steps;
+			const float Partial = Step ? Curves.GetSegmentLength(Segment, Param, bClosed, ComponentToWorld.GetScale3D()) : 0.f;
+			ReparamTable.Points.Emplace(Length + Partial, Segment + Param, 0.f, 0.f, CIM_Linear);
+		}
+		Length += SegmentLength;
 	}
-	OutPositions.SetNum(Index);
-	OutDirections.SetNum(Index);
-	// Hack to avoid zero tangents at the start and end of the spline when 
-	// the tangents of the first and last points are 0.
-	if (OutDirections[0].IsNearlyZero())
-		OutDirections[0] = OutDirections[1];
-	if (OutDirections.Last().IsNearlyZero())
-		OutDirections.Last() = OutDirections[OutDirections.Num() - 2];
+	ReparamTable.Points.Emplace(Length, static_cast<float>(NumSegments), 0.f, 0.f, CIM_Linear);
+	if (!IsValidSplineLength(Length))
+		return 0.f;
+
+	const int32 Count = FMath::CeilToInt(Length / SamplingStep) + 1;
+	OutSamples.Reserve(Count);
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		const float Distance = FMath::Min(Index * SamplingStep, Length);
+		const float Key = ReparamTable.Eval(Distance);
+		const FVector Derivative = Curves.Position.EvalDerivative(Key);
+		const FVector LocalDirection = Derivative.GetSafeNormal();
+		FPathSample& Sample = OutSamples.AddDefaulted_GetRef();
+		Sample.Position = ComponentToWorld.TransformPosition(Curves.Position.Eval(Key));
+		Sample.Direction = (DefaultUp ? ComponentToWorld.TransformVector(Derivative)
+			: ComponentToWorld.TransformVectorNoScale(Derivative)).GetSafeNormal();
+		if (DefaultUp)
+		{
+			FQuat Rotation = Curves.Rotation.Eval(Key, FQuat::Identity);
+			Rotation.Normalize();
+			const FVector Up = Rotation.RotateVector(*DefaultUp);
+			const FQuat Frame = FRotationMatrix::MakeFromXZ(LocalDirection, Up).ToQuat();
+			Sample.Right = ComponentToWorld.TransformVectorNoScale(Frame.RotateVector(FVector::RightVector));
+		}
+		else
+			Sample.Right = -FVector::CrossProduct(Sample.Direction, FVector::UpVector).GetSafeNormal();
+	}
+	if (OutSamples.Num() > 1)
+	{
+		auto RepairEndpoint = [DefaultUp](FPathSample& Endpoint, const FPathSample& Neighbor)
+			{
+				if (Endpoint.Direction.IsNearlyZero())
+				{
+					Endpoint.Direction = Neighbor.Direction;
+					if (!DefaultUp)
+					{
+						Endpoint.Right = -FVector::CrossProduct(Endpoint.Direction, FVector::UpVector).GetSafeNormal();
+						if (Endpoint.Right.IsNearlyZero())
+							Endpoint.Right = -FVector::CrossProduct(Endpoint.Direction, FVector::ForwardVector).GetSafeNormal();
+					}
+				}
+			};
+		RepairEndpoint(OutSamples[0], OutSamples[1]);
+		RepairEndpoint(OutSamples.Last(), OutSamples[OutSamples.Num() - 2]);
+	}
+	return Length;
 }
 
-void PrecomputeKeyFrames(UWorld* World, const TArray<FVector>& InPositions, const TArray<FVector>& InDirections, float InSamplingStep, float InSpeed, float InOffset, TArray<FTransform>& OutTransforms, float OutTotalLength)
+const FSampledSpline& GetOrSampleSpline(const USplineComponent& Spline, float SamplingStep,
+	TArray<FSampledSpline>& SampleCache)
 {
-	OutTotalLength = (InPositions.Num() - 1) * InSamplingStep;
-
-	bool isLaneWithOffset = (FMath::Abs(InOffset) > KINDA_SMALL_NUMBER);
-	int32 EstimatedKeyframes = FMath::CeilToInt(OutTotalLength / UBakedAnimKeyFrames::GetBakedFramesStep()) + 1;
-	if (isLaneWithOffset)
-		EstimatedKeyframes *= 2;
-	OutTransforms.SetNumUninitialized(EstimatedKeyframes);
-
-	// Apply alignment fix (Y+ to X+ correction, currently required for all vehicle
-	// content items except articulated ones)
-	FQuat AlignmentFix = FQuat(FVector::UpVector, 3 * PI / 2);
-
-	FVector PrevLocation = InPositions[0];
-	float CurrentDistance = 0.0f;
-	float AccumulatedDistance = 0.0f;
-	float NextFrameDistance = 0.0f;
-	int32 Index = 0;
-	for (int32 i = 0; i < InPositions.Num(); ++i)
+	FSampledSpline* Sampled = SampleCache.FindByPredicate(
+		[SamplingStep](const FSampledSpline& Entry) { return Entry.SamplingStep == SamplingStep; });
+	if (!Sampled)
 	{
-		FVector SplineLocation = InPositions[i];
-		FVector SplineTangent = InDirections[i];
-		FVector SplineRight = -FVector::CrossProduct(SplineTangent, FVector::UpVector).GetSafeNormal();
-		if (isLaneWithOffset)
-		{
-			SplineLocation = SplineLocation + SplineRight * InOffset;
-			if (i > 0)
-				AccumulatedDistance += FVector::Dist(PrevLocation, SplineLocation);
-			PrevLocation = SplineLocation;
-			if (AccumulatedDistance < NextFrameDistance)
-			{
-				// Skip this frame, we haven't reached the next step yet
-				continue;
-			}
-		}
-
-		// Ground height and normal
-		float GroundZ = 0.0f;
-		FVector GroundNormal = FVector::UpVector;
-		//FVector TracePosition = SplineLocation + FVector(0, 0, 500); // trace from above
-		if (FindHeight(World, SplineLocation/*TracePosition*/, GroundZ, GroundNormal, 200)) // limit to 2m to avoid snapping to bridges
-		{
-			SplineLocation.Z = GroundZ;
-		}
-
-		// Build orientation
-		FVector Forward = SplineTangent;
-		FVector Up = GroundNormal;
-		FVector Right = FVector::CrossProduct(Up, Forward).GetSafeNormal();
-		FVector AlignedForward = FVector::CrossProduct(Right, Up).GetSafeNormal();
-
-		// World orientation based on spline and surface
-		FMatrix Basis(AlignedForward, Right, Up, FVector::ZeroVector);
-		FQuat WorldRotation = FQuat(Basis);
-		FQuat FinalRotation = WorldRotation * AlignmentFix;
-
-		// Add new transform keyframe
-		FTransform Keyframe(FinalRotation, SplineLocation);
-		OutTransforms[Index++] = Keyframe;
-		NextFrameDistance += UBakedAnimKeyFrames::GetBakedFramesStep();
+		Sampled = &SampleCache.AddDefaulted_GetRef();
+		Sampled->SamplingStep = SamplingStep;
+		const FVector DefaultUp = Spline.GetDefaultUpVector(ESplineCoordinateSpace::Local);
+		Sampled->Length = SampleSpline(Spline.GetSplineCurves(), Spline.GetComponentTransform(),
+			SamplingStep, &DefaultUp, Sampled->Samples);
 	}
+	return *Sampled;
+}
 
-	OutTransforms.SetNum(Index);
+float ResampleLane(const TArray<FPathSample>& Samples, float SamplingStep, float SplineLength,
+	float FrameStep, float Offset, TArray<FPathSample>& OutFrames)
+{
+	OutFrames.Reset();
+	if (Samples.IsEmpty() || SamplingStep <= 0.f || FrameStep <= 0.f)
+		return 0.f;
+	const bool bOffset = FMath::Abs(Offset) > KINDA_SMALL_NUMBER;
+	auto LaneSample = [Offset, bOffset](FPathSample Sample)
+		{
+			if (bOffset)
+				Sample.Position += Sample.Right * Offset;
+			return Sample;
+		};
+	FPathSample Prev = LaneSample(Samples[0]);
+	OutFrames.Add(Prev);
+	double Accumulated = 0.0;
+	double NextFrame = FrameStep;
+	for (int32 i = 1; i < Samples.Num(); ++i)
+	{
+		const FPathSample Current = LaneSample(Samples[i]);
+		const double Segment = bOffset ? FVector::Dist(Prev.Position, Current.Position)
+			: FMath::Min(static_cast<double>(i) * SamplingStep, static_cast<double>(SplineLength)) - Accumulated;
+		const double End = Accumulated + Segment;
+		while (Segment > 0.0 && NextFrame <= End)
+		{
+			const double Alpha = FMath::Clamp((NextFrame - Accumulated) / Segment, 0.0, 1.0);
+			OutFrames.Add({ FMath::Lerp(Prev.Position, Current.Position, Alpha),
+				FMath::Lerp(Prev.Direction, Current.Direction, Alpha).GetSafeNormal(),
+				FMath::Lerp(Prev.Right, Current.Right, Alpha).GetSafeNormal() });
+			NextFrame += FrameStep;
+		}
+		Accumulated = End;
+		Prev = Current;
+	}
+	// Include the final partial interval; playback handles its actual duration.
+	if (Accumulated > 0.0 && NextFrame - FrameStep < Accumulated - 1.e-4)
+		OutFrames.Add(Prev);
+	return static_cast<float>(Accumulated);
+}
 
-	// If offset is used, total path length might be different from the spline length
-	if (isLaneWithOffset)
-		OutTotalLength = AccumulatedDistance;
+void PrecomputeKeyFrames(UWorld* World, const TArray<FPathSample>& Samples, float SamplingStep,
+	float SplineLength, float Offset, TArray<FTransform>& OutTransforms, float& OutTotalLength)
+{
+	TArray<FPathSample> Frames;
+	OutTotalLength = ResampleLane(Samples, SamplingStep, SplineLength,
+		UBakedAnimKeyFrames::GetBakedFramesStep(), Offset, Frames);
+	OutTransforms.Reset(Frames.Num());
+	const FQuat AlignmentFix(FVector::UpVector, 3 * PI / 2);
+	for (const FPathSample& Frame : Frames)
+	{
+		FVector SplineLocation = Frame.Position;
+		float GroundZ = 0.f;
+		FVector GroundNormal = FVector::UpVector;
+		// Async baking passes no world: precise ground queries run later on the game thread.
+		if (World && FindHeight(World, SplineLocation, GroundZ, GroundNormal, 200))
+			SplineLocation.Z = GroundZ;
+		const FVector Right = FVector::CrossProduct(GroundNormal, Frame.Direction).GetSafeNormal();
+		const FVector AlignedForward = FVector::CrossProduct(Right, GroundNormal).GetSafeNormal();
+		const FMatrix Basis(AlignedForward, Right, GroundNormal, FVector::ZeroVector);
+		OutTransforms.Emplace(FQuat(Basis) * AlignmentFix, SplineLocation);
+	}
 }
 
 } // namespace PathAnimHelpers
@@ -231,9 +360,9 @@ void UBakedAnimKeyFrames::CopyFromData(int32 InLaneIdx, float InSpeed, float InT
 {
 	LaneIdx = InLaneIdx;
 	TotalLength = InTotalLength;
-	TotalTime = InTotalLength / InSpeed;
+	TotalTime = InSpeed > 0.f ? InTotalLength / InSpeed : 0.f;
 	Transforms = InTransforms;
-	Status = Transforms.Num() > 0 ? EBakedKeyFramesStatus::Ready : EBakedKeyFramesStatus::Invalid;
+	Status = Transforms.Num() > 1 && TotalTime > 0.f ? EBakedKeyFramesStatus::Ready : EBakedKeyFramesStatus::Invalid;
 }
 
 void UBakedAnimKeyFrames::MarkForUpdate()
@@ -274,6 +403,18 @@ void UBakedAnimKeyFrames::SetSpeed(float InSpeed)
 
 void UBakedAnimKeyFrames::BakeSpline(UWorld* World, const AdvViz::SDK::RefID& SplineId, float InSpeed, int32 InLaneIdx, float InOffset)
 {
+	const double BakeStartTime = FPlatformTime::Seconds();
+	AITwinSplineHelper* AnimSpline = PathAnimHelpers::FindAnimationSpline(World, SplineId);
+	USplineComponent* UESpline = AnimSpline ? AnimSpline->GetSplineComponent() : nullptr;
+	TArray<PathAnimHelpers::FSampledSpline> SampleCache;
+	BakeSpline(World, AnimSpline, UESpline, InSpeed, InLaneIdx, InOffset, SampleCache);
+	BE_LOGI("App", "BakeSpline benchmark (standalone, including lookup and sampling): "
+		<< (FPlatformTime::Seconds() - BakeStartTime) * 1000.0 << " ms");
+}
+
+void UBakedAnimKeyFrames::BakeSpline(UWorld* World, AITwinSplineHelper* AnimSpline, USplineComponent* UESpline, float InSpeed,
+	int32 InLaneIdx, float InOffset, TArray<PathAnimHelpers::FSampledSpline>& SampleCache)
+{
 	TRACE_CPUPROFILER_EVENT_SCOPE(BakedAnimKeyFrames_BakeSpline);
 	const double BakeStartTime = FPlatformTime::Seconds();
 	auto LogBakeDuration = [BakeStartTime](const char* Outcome)
@@ -285,24 +426,13 @@ void UBakedAnimKeyFrames::BakeSpline(UWorld* World, const AdvViz::SDK::RefID& Sp
 	Status = EBakedKeyFramesStatus::InProgress;
 	Transforms.Empty();
 
-	auto AnimSpline = [World, SplineId]() -> AITwinSplineHelper*
-		{
-			for (TActorIterator<AITwinSplineHelper> It(World); It; ++It)
-			{
-				auto splineInst = It->GetAVizSpline()->GetRAutoLock();
-				if (splineInst->GetId() == SplineId) return *It;
-			}
-			return nullptr;
-		}();
-
-	if (!AnimSpline || InSpeed <= 0.0f)
+	if (!World || !AnimSpline || InSpeed <= 0.0f)
 	{
 		Status = EBakedKeyFramesStatus::Invalid;
 		LogBakeDuration("invalid input");
 		return;
 	}
 
-	auto UESpline = AnimSpline->GetSplineComponent();
 	if (!UESpline)
 	{
 		Status = EBakedKeyFramesStatus::Invalid;
@@ -322,85 +452,15 @@ void UBakedAnimKeyFrames::BakeSpline(UWorld* World, const AdvViz::SDK::RefID& Sp
 		return;
 	}
 
-	bool isLaneWithOffset = (FMath::Abs(InOffset) > KINDA_SMALL_NUMBER);
-	int32 EstimatedKeyframes = FMath::CeilToInt(TotalLength / BakedFramesStep) + 1;
-	if (isLaneWithOffset)
-		EstimatedKeyframes *= 2;
-	Transforms.SetNumUninitialized(EstimatedKeyframes);
 
-	// Apply alignment fix (Y+ to X+ correction, currently required for all vehicle
-	// content items except articulated ones)
-	FQuat AlignmentFix = FQuat(FVector::UpVector, 3 * PI / 2);
-
-	FVector PrevLocation = UESpline->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World);
-	float CurrentDistance = 0.0f;
-	float AccumulatedDistance = 0.0f;
-	float NextFrameDistance = 0.0f;
-	// For lanes with offset, we use a smaller step to ensure we trace a smooth curve
-	// along the central spline (otherwise it might lead to visual inconsistencies 
-	// with multi-lane paths at sharp turns)
-	float DistanceStep = UBakedAnimKeyFrames::GetSamplingStep(PathAnimHelpers::HasCurvedIntervals(UESpline), isLaneWithOffset);
-	int32 Index = 0;
-	while (CurrentDistance <= TotalLength)
-	{
-		// Position along spline at given distance
-		FVector SplineLocation = UESpline->GetLocationAtDistanceAlongSpline(CurrentDistance, ESplineCoordinateSpace::World);
-		FVector SplineTangent = UESpline->GetTangentAtDistanceAlongSpline(CurrentDistance, ESplineCoordinateSpace::World).GetSafeNormal();
-		FVector SplineRight = UESpline->GetRightVectorAtDistanceAlongSpline(CurrentDistance, ESplineCoordinateSpace::World);
-
-		if (isLaneWithOffset)
-		{
-			SplineLocation = SplineLocation + SplineRight * InOffset;
-
-			if (CurrentDistance > 0.0f)
-				AccumulatedDistance += FVector::Dist(PrevLocation, SplineLocation);
-			PrevLocation = SplineLocation;
-
-			if (AccumulatedDistance < NextFrameDistance)
-			{
-				// Skip this frame, we haven't reached the next step yet
-				CurrentDistance += DistanceStep;
-				continue;
-			}
-		}
-
-		// Ground height and normal
-		float GroundZ = 0.0f;
-		FVector GroundNormal = FVector::UpVector;
-		//FVector TracePosition = SplineLocation + FVector(0, 0, 500); // trace from above
-		if (PathAnimHelpers::FindHeight(World, SplineLocation/*TracePosition*/, GroundZ, GroundNormal, 200)) // limit to 2m to avoid snapping to bridges
-		{
-			SplineLocation.Z = GroundZ;
-		}
-		
-		// Build orientation
-		FVector Forward = SplineTangent;
-		FVector Up = GroundNormal;
-		FVector Right = FVector::CrossProduct(Up, Forward).GetSafeNormal();
-		FVector AlignedForward = FVector::CrossProduct(Right, Up).GetSafeNormal();
-
-		// World orientation based on spline and surface
-		FMatrix Basis(AlignedForward, Right, Up, FVector::ZeroVector);
-		FQuat WorldRotation = FQuat(Basis);
-		FQuat FinalRotation = WorldRotation * AlignmentFix;
-
-		// Add new transform keyframe
-		FTransform Keyframe(FinalRotation, SplineLocation);
-		Transforms[Index++] = Keyframe;
-
-		NextFrameDistance += BakedFramesStep;
-		CurrentDistance += DistanceStep;
-	}
-
-	Transforms.SetNum(Index);
-
-	// If offset is used, total path length might be different from the spline length
-	if (isLaneWithOffset)
-		TotalLength = AccumulatedDistance;
-	BE_LOGI("App", "Successfully baked " << Index << " keyframes for lane " << LaneIdx << ", final lane length is " << 0.01*TotalLength << "m");
+	const bool bOffset = FMath::Abs(InOffset) > KINDA_SMALL_NUMBER;
+	const float DistanceStep = GetSamplingStep(PathAnimHelpers::HasCurvedIntervals(UESpline), bOffset);
+	const PathAnimHelpers::FSampledSpline& Sampled = PathAnimHelpers::GetOrSampleSpline(*UESpline, DistanceStep, SampleCache);
+	PathAnimHelpers::PrecomputeKeyFrames(World, Sampled.Samples, DistanceStep, Sampled.Length, InOffset, Transforms, TotalLength);
+	BE_LOGI("App", "Successfully baked " << Transforms.Num() << " keyframes for lane " << LaneIdx << ", final lane length is " << 0.01 * TotalLength << "m");
 	TotalTime = TotalLength / InSpeed;
 
-	Status = Transforms.Num() > 0 ? EBakedKeyFramesStatus::Ready : EBakedKeyFramesStatus::Invalid;
+	Status = Transforms.Num() > 1 && TotalTime > 0.f ? EBakedKeyFramesStatus::Ready : EBakedKeyFramesStatus::Invalid;
 	LogBakeDuration(Status == EBakedKeyFramesStatus::Ready ? "ready" : "invalid (no keyframes)");
 }
 
@@ -409,7 +469,7 @@ int32 UBakedAnimKeyFrames::GetKeyframeIndex(float Time)
 	if (!IsReady())
 		return -1;
 
-	int32 Index = FMath::FloorToInt((Transforms.Num() - 1) * Time / TotalTime);
+	int32 Index = FMath::FloorToInt(FMath::Clamp(Time / TotalTime, 0.f, 1.f) * TotalLength / BakedFramesStep);
 	return FMath::Clamp(Index, 0, Transforms.Num() - 2); // -2 to allow interpolation with next frame
 }
 
@@ -423,18 +483,12 @@ FTransform UBakedAnimKeyFrames::GetTransform(float Time, bool bNeedAlignmentFix,
 
 	Time = FMath::Clamp(Time, 0.f, TotalTime);
 
-	float IndexFloat(0.f);
-	if (bReverse)
-	{
-		IndexFloat = (Transforms.Num() - 1) * (TotalTime-Time) / TotalTime;
-	}
-	else
-	{
-		IndexFloat = (Transforms.Num() - 1) * Time / TotalTime;
-	}
-	int32 Index = FMath::FloorToInt(IndexFloat);
-	int32 IndexNext = FMath::Clamp(Index + 1, 0, Transforms.Num() - 1);
-	float Alpha = IndexFloat - (float)Index;
+	const float Distance = (bReverse ? (TotalTime - Time) : Time) / TotalTime * TotalLength;
+	const int32 Index = FMath::Clamp(FMath::FloorToInt(Distance / BakedFramesStep), 0, Transforms.Num() - 1);
+	const int32 IndexNext = FMath::Min(Index + 1, Transforms.Num() - 1);
+	const float Interval = IndexNext == Transforms.Num() - 1
+		? TotalLength - Index * BakedFramesStep : BakedFramesStep;
+	const float Alpha = Interval > SMALL_NUMBER ? FMath::Clamp((Distance - Index * BakedFramesStep) / Interval, 0.f, 1.f) : 0.f;
 
 	const FTransform& A = Transforms[Index];
 	const FTransform& B = Transforms[IndexNext];

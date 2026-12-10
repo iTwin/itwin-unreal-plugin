@@ -120,7 +120,8 @@ MODULE_EXPORT namespace AdvViz::SDK
 		//! Returns the client ID for authorization process (generally the AppID).
 		std::string GetClientID() const;
 
-		void AddObserver(ITwinAuthObserver* observer);
+		using AtomicBoolPtr = std::shared_ptr< std::atomic_bool >;
+		void AddObserver(ITwinAuthObserver* observer, AtomicBoolPtr const& observerValidity);
 		void RemoveObserver(ITwinAuthObserver* observer);
 
 		/// Initiates the authorization process if needed. It is asynchronous.
@@ -307,9 +308,14 @@ MODULE_EXPORT namespace AdvViz::SDK
 		std::optional<std::string> customScope_;
 		std::optional<std::string> customIMSBaseUrl_; // unit tests only
 
-		std::shared_ptr< std::atomic_bool > stillValid_; // to check lambda validity
+		AtomicBoolPtr stillValid_; // to check lambda validity
 
-		std::vector<ITwinAuthObserver*> observers_;
+		struct ObserverEntry
+		{
+			ITwinAuthObserver* rawPtr_ = nullptr;
+			AtomicBoolPtr validity_;
+		};
+		std::vector<ObserverEntry> observers_;
 
 		using Pool = std::array<SharedInstance, (size_t)EITwinEnvironment::Invalid>;
 		struct Globals

@@ -948,3 +948,57 @@ TEST_CASE("GltfMaterialHelper - Material Using Textures", "[GltfMaterialHelper]"
 		CHECK(hasTextures == true);
 	}
 }
+
+
+TEST_CASE("GltfMaterialHelper - SetITwinTextureData rejects path traversal", "[GltfMaterialHelper]")
+{
+	Tools::CreateAdvVizLogChannels();
+	GltfMaterialHelper helper;
+
+	std::filesystem::path const rootDir = std::filesystem::temp_directory_path() / "gltf_test_traversal";
+	std::filesystem::path const tempDir = rootDir / "textures";
+	{
+		WLock lock(helper.GetMutex());
+		helper.SetTextureDirectory(tempDir, lock, true);
+	}
+	Be::CleanUpGuard cleanupGuard([&rootDir]() {
+		std::error_code ec;
+		std::filesystem::remove_all(rootDir, ec);
+	});
+
+	ITwinTextureData textureData;
+	textureData.bytes = { 0xFF, 0x00, 0xFF };
+	textureData.width = 1;
+	textureData.height = 1;
+
+	auto const maliciousIds = std::vector<std::string>{
+		"../evil",
+		"../../evil",
+		"sub/../../evil",
+		"..\\evil",
+		"a/b/../../../evil",
+		"/evil",
+		"\\evil",
+		"C:\\evil",
+		"C:/evil",
+		"..\\../evil",
+		"../evil.jpg",
+		"../evil.png",
+		""
+	};
+	for (auto const& id : maliciousIds)
+	{
+		for (auto const fmt : { ImageSourceFormat::Jpeg, ImageSourceFormat::Png })
+		{
+			CAPTURE(id);
+			textureData.format = fmt;
+			CHECK_FALSE(GltfMaterialHelper::IsValidITwinTextureId(id));
+			std::filesystem::path outPath;
+			CHECK_FALSE(helper.SetITwinTextureData(id, textureData, outPath));
+			CHECK(outPath.empty());
+		}
+	}
+	CHECK_FALSE(std::filesystem::exists(rootDir / "evil.jpg"));
+	CHECK_FALSE(std::filesystem::exists(rootDir / "evil.png"));
+	CHECK(GltfMaterialHelper::IsValidITwinTextureId("itwin_texture-007"));
+}

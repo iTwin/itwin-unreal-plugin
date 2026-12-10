@@ -204,6 +204,7 @@ public:
 	/// (for old scene conversion...)
 	void RegisterLoadedEffectsInScene(EITwinClippingPrimitiveType EffectType);
 
+	UFUNCTION()
 	void OnSceneLoaded(bool bSuccess);
 
 	virtual void OnClippingInstancesLoaded(AITwinPopulation* Population, bool bUpdateEffectInfos) override;

@@ -277,6 +277,7 @@ protected:
 	virtual bool HasSelectionImpl() const override;
 	virtual FTransform GetSelectionTransformImpl() const override;
 	virtual void OnSelectionTransformStartedImpl() override;
+	virtual void OnSelectionTransformCompletedImpl() override;
 	virtual void SetSelectionTransformImpl(const FTransform & Transform) override;
 	virtual void DeleteSelectionImpl() override;
 	virtual void ResetToDefaultImpl() override;
@@ -284,6 +285,10 @@ protected:
 	virtual bool IsInteractiveCreationModeImpl() const override;
 	virtual void AbortInteractiveCreationImpl(bool bTriggeredFromITS) override;
 	virtual void ValidateInteractiveCreationImpl(bool bTriggeredFromITS) override;
+	virtual bool Uses2DGizmoImpl() const override;
+	virtual float GetGizmo2DSizeFactorImpl() const override;
+	virtual bool ShowOnlyTranslationXYGizmoImpl() const override;
+	virtual bool StartMovingSelectionOnSurfaceImpl(bool bChangeHeightOnly) override;
 
 private:
 	class FImpl;

@@ -27,6 +27,8 @@ class ITWINRUNTIME_API AITwinInteractiveTool : public AActor
 public:
 	AITwinInteractiveTool();
 
+	virtual void Tick(float DeltaTime) override;
+
 	/// Enable/Disable the tool.
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
 	void SetEnabled(bool bValue);
@@ -164,12 +166,69 @@ public:
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
 	bool ShowOnlyTranslationZGizmo() const;
 
+	/// In some specific cases (cut-out plane), only the Z axis of the translation gizmo should be displayed.
+	UFUNCTION(Category = "iTwin", BlueprintCallable)
+	bool ShowOnlyTranslationXYGizmo() const;
+
+	/// New 2D gizmo.
+	UFUNCTION(Category = "iTwin", BlueprintCallable)
+	bool Uses2DGizmo() const;
+
+	/// Scale factor applied to the on-screen size of the 2D gizmo (see Uses2DGizmo): 1 is the compact
+	/// size used for spline points, other selections (whole splines, population instances...) use a
+	/// bigger gizmo.
+	UFUNCTION(Category = "iTwin", BlueprintCallable)
+	float GetGizmo2DSizeFactor() const;
+
+	/// World-space orientation of the 2D gizmo axes for the current selection: identity by default
+	/// (the gizmo operates along the world axes), but tools may return the selection's own
+	/// orientation so that the vertical arrow, the crossed rotation arcs and the matching drags
+	/// operate along the selection's local axes (cut-out plane: translation along the plane normal
+	/// - the local Z axis - and rotations around the two in-plane tangent axes).
+	FQuat GetGizmo2DAxesRotation() const;
+
+	/// Starts moving the current selection on the scene surface: the selection follows the surface
+	/// under the mouse (through SetSelectionTransform) until the left mouse button is released.
+	/// If bChangeHeightOnly is true, only the height (Z) of the selection is changed, following the
+	/// vertical mouse motion.
+	/// Triggered when the user grabs the 2D move gizmo (see Uses2DGizmo).
+	/// Returns true if the interactive move was started (or was already in progress).
+	UFUNCTION(Category = "iTwin", BlueprintCallable)
+	bool StartMovingSelectionOnSurface(bool bChangeHeightOnly = false);
+
+	/// Starts rotating the current selection around the vertical axis, following the mouse motion
+	/// (through SetSelectionTransform), until the left mouse button is released.
+	/// Triggered when the user grabs the rotation arc of the 2D gizmo (see Uses2DGizmo).
+	/// Returns true if the interactive rotation was started (or was already in progress).
+	UFUNCTION(Category = "iTwin", BlueprintCallable)
+	bool StartRotatingSelection();
+
+	/// Starts rotating the current selection around the given gizmo axis (X or Y, as oriented by
+	/// GetGizmo2DAxesRotation - the cut-out plane's local in-plane axes; Z routes to
+	/// StartRotatingSelection, honoring tool overrides), following the mouse motion (through
+	/// SetSelectionTransform), until the left mouse button is released.
+	/// Triggered when the user grabs one of the crossed rotation arcs of the 2D gizmo (cut-out
+	/// plane; see Uses2DGizmo).
+	/// Returns true if the interactive rotation was started (or was already in progress).
+	bool StartRotatingSelectionAroundAxis(EAxis::Type Axis);
+
+	/// Starts uniformly scaling the selection using the 2D gizmo until mouse release.
+	UFUNCTION(Category = "iTwin", BlueprintCallable)
+	bool StartScalingSelection();
+
 	void SetCustomPickingExtentInMeters(float PickingExtent);
 	float GetCustomPickingExtentInMeters() const;
 
 	FHitResult DoPickingAtMousePosition(FITwinPickingResult* OutPickingResult = nullptr,
 		TArray<const AActor*>&& IgnoredActors = {},
-		TArray<UPrimitiveComponent*>&& IgnoredComponents = {}) const;
+		TArray<UPrimitiveComponent*>&& IgnoredComponents = {},
+		FVector2D const* CustomMousePosition = nullptr) const;
+
+	FVector SnapGizmoLocationToGround(const FVector& Location) const;
+	bool FindGizmoGroundImpact(const FVector& TraceStart, const FVector& TraceEnd, FHitResult& OutHit) const;
+	bool FindGizmoGroundHeight(const FVector& Location, double SearchAbove, double& OutHeight) const;
+	FVector MaintainGizmoGroundClearance(const FVector& Location, const FVector& PreviousLocation,
+		double GroundClearance) const;
 
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FInteractiveCreationCompletedEvent, const AITwinInteractiveTool*, Tool, bool, bEventTriggeredFromITS);
 	UPROPERTY()
@@ -178,6 +237,19 @@ public:
 	DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FInteractiveCreationAbortedEvent, const AITwinInteractiveTool*, Tool, bool, bEventTriggeredFromITS);
 	UPROPERTY()
 	FInteractiveCreationAbortedEvent InteractiveCreationAbortedEvent;
+
+	/// Events surrounding a drag of the selection initiated from the 2D gizmo: the mouse press is
+	/// consumed at the Slate level in this case, so the application cannot rely on its own mouse
+	/// bindings to detect the gesture (typically to record an undo entry); these events are broadcast
+	/// instead.
+	DECLARE_DYNAMIC_MULTICAST_DELEGATE(FSelectionDragEvent);
+	UPROPERTY()
+	FSelectionDragEvent SelectionDragStartedEvent;
+	UPROPERTY()
+	FSelectionDragEvent SelectionDragCompletedEvent;
+
+	/// Activates/deactivates 2D gizmo feature.
+	static void SetCanUse2DGizmo(bool bUse2DGizmo);
 
 protected:
 	virtual void SetEnabledImpl(bool bValue) PURE_VIRTUAL(AITwinInteractiveTool::SetEnabledImpl);
@@ -207,6 +279,40 @@ protected:
 
 	virtual bool IsCompatibleWithGizmoImpl() const { return true; }
 	virtual bool ShowOnlyTranslationZGizmoImpl() const { return false; }
+	virtual bool ShowOnlyTranslationXYGizmoImpl() const { return false; }
+	virtual bool Uses2DGizmoImpl() const { return false; }
+	/// Default implementation: the 2D gizmo is drawn twice as big as the compact size used for spline
+	/// points (see AITwinSplineTool override).
+	virtual float GetGizmo2DSizeFactorImpl() const { return 2.f; }
+	/// Default implementation: the 2D gizmo axes are world-aligned (see GetGizmo2DAxesRotation and
+	/// the AITwinPopulationTool override for the cut-out plane).
+	virtual FQuat GetGizmo2DAxesRotationImpl() const { return FQuat::Identity; }
+	/// Default implementation: both drags are provided generically (see StartGenericGizmoDrag) -
+	/// height-only drags follow the vertical cursor motion, while horizontal moves preserve the
+	/// initial ground clearance when a visible surface can be traced beneath the selection.
+	virtual bool StartMovingSelectionOnSurfaceImpl(bool bChangeHeightOnly);
+	/// Default implementation: rotation drags are provided generically (see StartGenericGizmoDrag).
+	virtual bool StartRotatingSelectionImpl();
+	virtual bool StartScalingSelectionImpl();
+
+	/// Tool-agnostic interactive drags of the selection (only based on GetSelectionTransform /
+	/// SetSelectionTransform), driven by the base class Tick until the mouse button is released.
+	enum class EGizmoDragMode : uint8
+	{
+		None,
+		//! Translate along the gizmo Z axis (world up by default, the plane normal for the cut-out
+		//! plane - see GetGizmo2DAxesRotation), following the cursor motion.
+		Height,
+		TranslateXY, //!< move horizontally while preserving the initial ground clearance
+		RotateZ,     //!< rotate the selection around the gizmo Z axis (vertical by default), following the cursor around it
+		RotateX,     //!< rotate the selection around the gizmo X axis (cut-out plane: in-plane tangent)
+		RotateY,     //!< rotate the selection around the gizmo Y axis (cut-out plane: in-plane tangent)
+		ScaleUniform //!< scale all axes by the same factor
+	};
+	/// Starts a generic drag of the selection. Returns true if started (or already in progress).
+	bool StartGenericGizmoDrag(EGizmoDragMode Mode);
+	/// Stops the current generic drag, if any.
+	void StopGenericGizmoDrag();
 
 	virtual bool StartInteractiveCreationImpl() { return false; }
 	virtual bool IsInteractiveCreationModeImpl() const { return false; }
@@ -214,5 +320,31 @@ protected:
 	virtual void ValidateInteractiveCreationImpl(bool bTriggeredFromITS);
 
 private:
+	static bool bCanUse2DGizmo;
+	void TickGenericGizmoDrag();
+
 	TOptional<float> CustomPickingExtentInMeters = {};
+
+	EGizmoDragMode GizmoDragMode = EGizmoDragMode::None;
+	FTransform GizmoDragStartTransform;
+	TOptional<double> GizmoDragGroundClearance;
+	//! Cursor position at drag start, in Slate desktop coordinates (for the small-move latch).
+	FVector2D GizmoDragStartCursorDesktop = FVector2D::ZeroVector;
+	//! Cursor position at drag start, in viewport pixels.
+	FVector2D GizmoDragStartCursorPixel = FVector2D::ZeroVector;
+	FVector2D GizmoDragSurfacePickOffset = FVector2D::ZeroVector;
+	//! World-space translation axis of a Height drag (the gizmo Z axis, captured at drag start).
+	FVector GizmoDragHeightAxis = FVector::ZAxisVector;
+	//! World-space axis of a rotation drag (one of the gizmo axes, captured at drag start so the
+	//! drag stays relative to the starting transform).
+	FVector GizmoDragRotationAxis = FVector::ZAxisVector;
+	//! Screen-space angle of the cursor around the selection at rotation-drag start.
+	double GizmoDragStartScreenAngle = 0.;
+	//! On-screen direction (+1/-1) of an increasing world angle around the rotation axis, measured
+	//! at rotation-drag start.
+	double GizmoDragSpinSign = 1.;
+	FVector2D GizmoDragScaleStartOffset = FVector2D::ZeroVector;
+	//! The drag only modifies the selection once the cursor has actually moved, so that a simple
+	//! click on the gizmo does not alter the selection.
+	bool bGizmoDragCursorMoved = false;
 };

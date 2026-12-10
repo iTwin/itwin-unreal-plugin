@@ -9,6 +9,7 @@
 
 #include <PathAnimation/ITwinPathAnimTool.h>
 #include <PathAnimation/BakedAnimKeyFrames.h>
+#include <PathAnimation/PathAnimSampling.h>
 #include <PathAnimation/ITwinAVConnector.h>
 #include <PathAnimation/PathAnimPlaybackHelper.h>
 #include <Helpers/ITwinConsoleCommandUtils.inl>
@@ -39,6 +40,7 @@
 #include <DrawDebugHelpers.h>
 #include <EngineUtils.h> // for TActorIterator<>
 #include <Engine/StaticMeshActor.h>
+#include <TimerManager.h>
 #include <UObject/UObjectGlobals.h>
 
 #include <Compil/BeforeNonUnrealIncludes.h>
@@ -323,8 +325,10 @@ public:
 	// Returns whether the splines of the given path type are visible
 	bool IsAnimPathProxyVisible(EITwinAnimPathType PathType) const;
 
-	void UpdateAnimatedObjects(FAnimPathIdentifier PathHandle, float DeltaTime, bool bTimelineMode);
+	void UpdateAnimatedObjects(FAnimPathIdentifier PathHandle, float DeltaTime, float FrameDeltaTime, bool bTimelineMode);
 	void UpdateAllAnimatedObjects(float DeltaTime);
+
+	void CollectLoadedAssets(UITwinAnimPathHelper* PathHelper, TArray<FString>& OutAssets) const;
 
 	// Verifies whether the populations for the path assets are fully loaded.
 	bool ArePopulationsFullyLoaded(UITwinAnimPathHelper* PathHelper, bool bCreateIfNeeded, bool bShouldHaveInstances);
@@ -442,6 +446,9 @@ void AITwinPathAnimTool::AddReferencedObjects(UObject* InThis, FReferenceCollect
 
 void AITwinPathAnimTool::CleanupForWorldTeardown()
 {
+	if (UWorld* World = GetWorld())
+		World->GetTimerManager().ClearAllTimersForObject(this);
+
 	if (Impl->SplineTool.IsValid())
 	{
 		AITwinSplineTool* SplineTool = Impl->SplineTool.Get();
@@ -657,6 +664,30 @@ bool AITwinPathAnimTool::FImpl::TryLoadArticulatedVehicle(UITwinAnimPathHelper* 
 	return false;
 }
 
+void AITwinPathAnimTool::FImpl::CollectLoadedAssets(UITwinAnimPathHelper* PathHelper, TArray<FString>& OutAssets) const
+{
+	OutAssets.Empty();
+	if (!PathHelper || !PathHelper->SplineHelper.IsValid())
+		return;
+	auto InstGroupId = DecorationHelper->GetInstancesGroupIdForSpline(*(PathHelper->SplineHelper));
+	auto Assets = PathHelper->Get3DObjectPaths();
+	for (auto asset : Assets)
+	{
+		if (IsArticulatedVehicle(asset))
+		{
+			// Articulated assets do not have a population actor to trigger their
+			// request. Track them through the same component attempt as other assets.
+			const EITwinComponentLoadState state = DecorationHelper->GetComponentLoadState(asset);
+			if (DecorationHelper->GetComponentLoadState(asset) == EITwinComponentLoadState::Ready)
+				OutAssets.Add(asset);
+			continue;
+		}
+
+		if (DecorationHelper->GetPopulation(asset, InstGroupId) != nullptr)
+			OutAssets.Add(asset);
+	}
+}
+
 bool AITwinPathAnimTool::FImpl::ArePopulationsFullyLoaded(UITwinAnimPathHelper* PathHelper, bool bCreateIfNeeded, bool bShouldHaveInstances)
 {
 	if (!PathHelper || !PathHelper->SplineHelper.IsValid())
@@ -664,6 +695,8 @@ bool AITwinPathAnimTool::FImpl::ArePopulationsFullyLoaded(UITwinAnimPathHelper* 
 	auto InstGroupId = DecorationHelper->GetInstancesGroupIdForSpline(*(PathHelper->SplineHelper));
 	auto Assets = PathHelper->Get3DObjectPaths();
 	bool bAllLoaded = true;
+	// Iterate through all assets, and for each check whether the corresponding population is loaded,
+	// or trigger its loading if needed.
 	for (auto asset : Assets)
 	{
 		if (IsArticulatedVehicle(asset))
@@ -1070,6 +1103,151 @@ void AITwinPathAnimTool::FImpl::DoPopulatePathObjects(UITwinAnimPathHelper* Path
 		// Case of animation paths that can have multiple objects (crowds, traffic)
 		CreateAnimatedObjectGroup(PathHelper, Assets);
 	}
+
+	// Instances may have been recreated, moved to another lane or removed: let the listeners (e.g. the
+	// timeline camera targets) pick equivalent instances.
+	Owner.AnimPathRepopulatedEvent.Broadcast(GetPathIdentifier(PathHelper->GetPathRefID()));
+}
+
+namespace
+{
+	struct FPathInstanceInfo
+	{
+		TWeakObjectPtr<AITwinPopulation> Population;
+		int32 InstanceIndex = INDEX_NONE;
+		int32 Lane = 0;
+		FString Asset;
+		// Only valid once ComputeLaneProgress was called for the lane of this instance.
+		float Progress = 0.f;
+		// Kept to avoid looking the extension up again when computing the progress.
+		std::shared_ptr<InstanceWithAnimPathExt> Ext;
+	};
+
+	// Lists the instances animated by the given path. Progress is not computed (see ComputeLaneProgress).
+	TArray<FPathInstanceInfo> CollectPathInstances(UITwinAnimPathHelper& PathHelper)
+	{
+		TArray<FPathInstanceInfo> Result;
+		const auto PathId = PathHelper.GetPathRefID();
+		int32 MaxCount = 0;
+		for (auto const& PopPtr : PathHelper.Populations)
+		{
+			if (AITwinPopulation* Pop = PopPtr.Get())
+				MaxCount += Pop->GetNumberOfInstances();
+		}
+		Result.Reserve(MaxCount);
+		for (auto const& PopPtr : PathHelper.Populations)
+		{
+			AITwinPopulation* Pop = PopPtr.Get();
+			if (!Pop)
+				continue;
+			const FString Asset = Pop->GetAssetPath();
+			const int32 Num = Pop->GetNumberOfInstances();
+			for (int32 Idx = 0; Idx < Num; ++Idx)
+			{
+				auto InstancePtr = Pop->GetAVizInstance(Idx);
+				if (!InstancePtr)
+					continue;
+				auto Instance = InstancePtr->GetAutoLock();
+				auto const& InstPathId = Instance->GetAnimPathId();
+				if (!InstPathId || InstPathId->ID() != PathId.ID())
+					continue;
+				auto Ext = Instance->GetExtension<InstanceWithAnimPathExt>();
+				if (!Ext)
+					continue;
+				FPathInstanceInfo& Info = Result.AddDefaulted_GetRef();
+				Info.Population = Pop;
+				Info.InstanceIndex = Idx;
+				Info.Lane = Ext->GetLaneIndex();
+				Info.Asset = Asset;
+				Info.Ext = std::move(Ext);
+			}
+		}
+		return Result;
+	}
+
+	// Computes the progress along the lane at TimelineTime, for the instances of the given lane only:
+	// the ranking never compares instances of different lanes, so computing the others would be wasted work.
+	void ComputeLaneProgress(UITwinAnimPathHelper& PathHelper, TArray<FPathInstanceInfo>& Infos,
+		int32 Lane, float TimelineTime)
+	{
+		const PathAnimPlaybackSettings Settings(&PathHelper, Lane, true);
+		for (FPathInstanceInfo& I : Infos)
+		{
+			if (I.Lane == Lane)
+				I.Progress = I.Ext->ComputeLaneProgressAtTime(TimelineTime, Settings);
+		}
+	}
+
+	TArray<FITwinInstanceCandidate> ToCandidates(TArray<FPathInstanceInfo> const& Infos)
+	{
+		TArray<FITwinInstanceCandidate> Result;
+		Result.Reserve(Infos.Num());
+		for (FPathInstanceInfo const& I : Infos)
+			Result.Emplace(FITwinInstanceCandidate{ I.Lane, I.Asset, I.Progress });
+		return Result;
+	}
+}
+
+bool AITwinPathAnimTool::MakeInstanceTargetKey(AITwinPopulation& Population, int32 InstanceIndex,
+	float TimelineTime, FITwinInstanceTargetKey& OutKey) const
+{
+	auto InstancePtr = Population.GetAVizInstance(InstanceIndex);
+	if (!InstancePtr)
+		return false;
+	AdvViz::SDK::RefID PathRefId;
+	{
+		auto Instance = InstancePtr->GetAutoLock();
+		auto const& InstPathId = Instance->GetAnimPathId();
+		if (!InstPathId)
+			return false;
+		PathRefId = *InstPathId;
+	}
+	const FAnimPathIdentifier Handle = Impl->GetPathIdentifier(PathRefId);
+	UITwinAnimPathHelper* PathHelper = Impl->GetMutableAnimPathHelper(Handle);
+	if (!PathHelper)
+		return false;
+
+	TArray<FPathInstanceInfo> Infos = CollectPathInstances(*PathHelper);
+	const int32 SelfIdx = Infos.IndexOfByPredicate([&](FPathInstanceInfo const& I)
+		{ return I.Population.Get() == &Population && I.InstanceIndex == InstanceIndex; });
+	if (SelfIdx == INDEX_NONE)
+		return false;
+	// Only the lane of the picked instance needs a progress: the rank is relative to the same lane.
+	ComputeLaneProgress(*PathHelper, Infos, Infos[SelfIdx].Lane, TimelineTime);
+
+	OutKey.AnimPathRefIdValue = (uint64)PathRefId.ID();
+	OutKey.PathType = Handle.PathType;
+	OutKey.Lane = Infos[SelfIdx].Lane;
+	OutKey.AssetPath = Infos[SelfIdx].Asset;
+	OutKey.IndexInLane = ITwinInstanceTargetKey::RankInLane(ToCandidates(Infos), SelfIdx);
+	OutKey.CaptureTime = TimelineTime;
+	return true;
+}
+
+bool AITwinPathAnimTool::ResolveInstanceTargetKey(FITwinInstanceTargetKey const& Key,
+	AITwinPopulation*& OutPopulation, int32& OutInstanceIndex) const
+{
+	if (!Key.IsValid())
+		return false;
+	const FAnimPathIdentifier Handle =
+		Impl->GetPathIdentifier(AdvViz::SDK::RefID::FromUInt64(Key.AnimPathRefIdValue));
+	UITwinAnimPathHelper* PathHelper = Impl->GetMutableAnimPathHelper(Handle);
+	if (!PathHelper)
+		return false;
+
+	// Choose the lane first (cheap, needs no progress), then rank only that lane at the time the key was
+	// captured: the same frozen time as when the user picked the instance, so ranks are comparable.
+	TArray<FPathInstanceInfo> Infos = CollectPathInstances(*PathHelper);
+	const int32 Lane = ITwinInstanceTargetKey::FindClosestLane(Key.Lane, ToCandidates(Infos));
+	if (Lane == INDEX_NONE)
+		return false;
+	ComputeLaneProgress(*PathHelper, Infos, Lane, (float)Key.CaptureTime);
+	const int32 BestIdx = ITwinInstanceTargetKey::FindBestCandidate(Key, ToCandidates(Infos));
+	if (BestIdx == INDEX_NONE)
+		return false;
+	OutPopulation = Infos[BestIdx].Population.Get();
+	OutInstanceIndex = Infos[BestIdx].InstanceIndex;
+	return OutPopulation != nullptr;
 }
 
 void AITwinPathAnimTool::FImpl::PopulatePathObjects(UITwinAnimPathHelper* PathHelper, bool bOnSceneLoad, bool bClearPrevious/* = false*/)
@@ -1105,9 +1283,12 @@ void AITwinPathAnimTool::FImpl::PopulatePathObjects(UITwinAnimPathHelper* PathHe
 	// Delay adding objects to path until all items have been completely loaded from the component center.
 	TWeakObjectPtr<AITwinPathAnimTool> weakOwner(&Owner);
 	TWeakObjectPtr<UITwinAnimPathHelper> weakPath(PathHelper);
+	// Captured by value, so each new call to PopulatePathObjects (eg. upon a subsequent scene load, which
+	// also replaces the pending delayed call thanks to UniqueDelayedCall) restarts the timeout window.
+	const double waitStartTime = FPlatformTime::Seconds();
 	std::string const delayedCallId = "RetryPopulatePath_" + std::to_string(reinterpret_cast<uintptr_t>(PathHelper));
 	AdvViz::SDK::UniqueDelayedCall(delayedCallId,
-		[weakOwner, weakPath, bOnSceneLoad, populationVersion]() -> AdvViz::SDK::DelayedCall::EReturnedValue
+		[weakOwner, weakPath, bOnSceneLoad, populationVersion, waitStartTime]() -> AdvViz::SDK::DelayedCall::EReturnedValue
 		{
 			if (!weakOwner.IsValid() || !weakPath.IsValid() || !weakOwner->Impl->DecorationHelper.IsValid())
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
@@ -1120,14 +1301,30 @@ void AITwinPathAnimTool::FImpl::PopulatePathObjects(UITwinAnimPathHelper* PathHe
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
 			if (wait == EITwinComponentLoadWait::InFlight)
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
-			if (weakOwner->Impl->ArePopulationsFullyLoaded(weakPath.Get(), false, bOnSceneLoad))
+			// DecorationHelper returned EITwinComponentLoadWait::NoFailures, therefore it has successfully
+			// finished loading all the requested components. Normally, at this point all the populations 
+			// required for the animation path should be available. However, if for some reason scene was
+			// not saved correctly, the populations might never get resolved and path objects will remain
+			// static. To prevent this, we still trigger path animation finalization after a delay.
+			constexpr double PopulationWaitTimeoutInSeconds = 10.;
+			const double waitedTime = FPlatformTime::Seconds() - waitStartTime;
+			const bool bFullyLoaded = weakOwner->Impl->ArePopulationsFullyLoaded(weakPath.Get(), false, bOnSceneLoad);
+			if (!bFullyLoaded && waitedTime <= PopulationWaitTimeoutInSeconds)
+				return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
+			if (!bFullyLoaded)
 			{
-				weakOwner->Impl->DoPopulatePathObjects(weakPath.Get());
-				weakPath->GetUpdateState().MarkRepopulateDone();
-				return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
+				// First, let's remove assets that failed to load.
+				BE_LOGW("PathAnim", "Populations of path " << TCHAR_TO_UTF8(*weakPath->GetPathName())
+					<< " still not fully loaded after " << waitedTime
+					<< " seconds - populating path objects anyway.");
+				TArray<FString> LoadedAssets;
+				weakOwner->Impl->CollectLoadedAssets(weakPath.Get(), LoadedAssets);
+				if (LoadedAssets.Num() != weakPath->Get3DObjectPaths().Num())
+					weakPath->Set3DObjects(LoadedAssets);
 			}
-
-			return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
+			weakOwner->Impl->DoPopulatePathObjects(weakPath.Get());
+			weakPath->GetUpdateState().MarkRepopulateDone();
+			return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
 		},
 		0.25f);
 }
@@ -1218,6 +1415,8 @@ void AITwinPathAnimTool::BakePathAnimationAsync(UITwinAnimPathHelper* PathHelper
 	Data->SplineCurves = PathHelper->SplineHelper->GetSplineComponent()->GetSplineCurves();
 	Data->ComponentToWorld = PathHelper->SplineHelper->GetSplineComponent()->GetComponentTransform();
 	Data->bClosedLoop = PathHelper->SplineHelper->GetSplineComponent()->IsClosedLoop();
+	Data->bHasCurvedIntervals = Data->bClosedLoop
+		|| PathAnimHelpers::HasCurvedIntervals(PathHelper->SplineHelper->GetSplineComponent());
 	Data->Version = UpdateState.GetLatestBakingVersion();
 	int nbLanes = PathHelper->GetFullLaneCount();
 	Data->LanesData.SetNum(nbLanes);
@@ -1234,36 +1433,48 @@ void AITwinPathAnimTool::BakePathAnimationAsync(UITwinAnimPathHelper* PathHelper
 			// The worker uses only the immutable snapshot and does not dereference the
 			// path helper. Its world pin is released when the cancelled/completed job ends.
 			if (!Data->bCancelled)
-				UITwinAnimPathHelper::BakeAnimationAsyncData(Data);
-
-			AsyncTask(ENamedThreads::GameThread, [WeakThis, Data]()
+				UITwinAnimPathHelper::BakeAnimationAsyncData(Data, [WeakThis, Data]()
 				{
-					if (!Data->bCancelled && WeakThis.IsValid() && Data->PathHelper.IsValid())
-					{
-						Data->PathHelper->ClearAsyncBakingData(Data);
-						FAnimPathUpdateState& UpdateState = Data->PathHelper->GetUpdateState();
-						// Verify whether a new rebake has been requested since this job was launched.
-						if (Data->Version == UpdateState.GetLatestBakingVersion())
+					// Ground queries and workers have finished. Do not retain the world pin
+					// in a timer owned by that same world.
+					Data->World.Reset();
+					// A game-thread task can run while Mass workers are processing. Finalizing
+					// frames and repopulating must use the same safe phase as the path tick.
+					if (!WeakThis.IsValid() || Data->bCancelled || !WeakThis->GetWorld()
+						|| WeakThis->IsActorBeingDestroyed() || WeakThis->GetWorld()->bIsTearingDown)
+						return;
+					WeakThis->GetWorldTimerManager().SetTimerForNextTick(
+						FTimerDelegate::CreateWeakLambda(WeakThis.Get(), [WeakThis, Data]()
 						{
-							// No more rebake was requested in the meantime: update baked frames with the result
-							// and launch repopulation if needed.
-							Data->PathHelper->FinalizeAsyncBaking(Data->LanesData);
-							UpdateState.MarkRebakeDone();
-
-							// More assets may have been added to the path since the rebake was requested,
-							// so we need to check again if all populations are fully loaded before repopulating the path objects.
-							if (UpdateState.NeedsRepopulate() 
-							&& WeakThis->Impl->ArePopulationsFullyLoaded(Data->PathHelper.Get(), true, false))
+							if (!Data->bCancelled && WeakThis.IsValid() && Data->PathHelper.IsValid()
+								&& !WeakThis->IsActorBeingDestroyed() && WeakThis->GetWorld()
+								&& !WeakThis->GetWorld()->bIsTearingDown)
 							{
-								WeakThis->Impl->DoPopulatePathObjects(Data->PathHelper.Get());
-								UpdateState.MarkRepopulateDone();
-							}
+								Data->PathHelper->ClearAsyncBakingData(Data);
+								FAnimPathUpdateState& UpdateState = Data->PathHelper->GetUpdateState();
+								// Verify whether a new rebake has been requested since this job was launched.
+								if (Data->PathHelper->SplineHelper.IsValid()
+									&& Data->Version == UpdateState.GetLatestBakingVersion())
+								{
+									// No more rebake was requested in the meantime: update baked frames with the result
+									// and launch repopulation if needed.
+									Data->PathHelper->FinalizeAsyncBaking(Data->LanesData);
+									UpdateState.MarkRebakeDone();
 
-							WeakThis->SelectedAnimPathModifiedEvent.Broadcast(); // update UI
-						}
-						// Another update has been requested: discard the result and let Tick() start a new update.
-						UpdateState.SetIdle();
-					}
+									// More assets may have been added since the rebake was requested.
+									if (UpdateState.NeedsRepopulate()
+										&& WeakThis->Impl->ArePopulationsFullyLoaded(Data->PathHelper.Get(), true, false))
+									{
+										WeakThis->Impl->DoPopulatePathObjects(Data->PathHelper.Get());
+										UpdateState.MarkRepopulateDone();
+									}
+
+									WeakThis->SelectedAnimPathModifiedEvent.Broadcast(); // update UI
+								}
+								// A newer request discards this result; Tick starts the next update.
+								UpdateState.SetIdle();
+							}
+						}));
 				});
 		});
 }
@@ -2080,7 +2291,8 @@ void AITwinPathAnimTool::DeSelectAll(bool bExitIsolationMode)
 	BroadcastSelection();
 }
 
-void AITwinPathAnimTool::FImpl::UpdateAnimatedObjects(FAnimPathIdentifier PathHandle, float DeltaTime, bool bTimelineMode)
+void AITwinPathAnimTool::FImpl::UpdateAnimatedObjects(
+	FAnimPathIdentifier PathHandle, float DeltaTime, float FrameDeltaTime, bool bTimelineMode)
 {
 	if (auto PathHelper = GetMutableAnimPathHelper(PathHandle))
 	{
@@ -2111,11 +2323,18 @@ void AITwinPathAnimTool::FImpl::UpdateAnimatedObjects(FAnimPathIdentifier PathHa
 				}
 			}
 		}
+
+		// Articulated vehicles are Mass entities rather than path populations. Give their
+		// connector the same clock used above (absolute time while scrubbing, delta otherwise)
+		// so a seek cannot leave their transforms or wheel phases on a stale accumulated clock.
+		if (HasArticulatedVehicleSupport())
+			AVConnector->UpdateArticulatedVehicles(PathHelper, DeltaTime, FrameDeltaTime, bTimelineMode, false);
 	}
 }
 
 void AITwinPathAnimTool::FImpl::UpdateAllAnimatedObjects(float DeltaTime)
 {
+	const float FrameDeltaTime = DeltaTime;
 	bool bTimelineMode(false);
 	if (Owner.GetTimelineFixedTime.IsBound())
 	{
@@ -2134,15 +2353,9 @@ void AITwinPathAnimTool::FImpl::UpdateAllAnimatedObjects(float DeltaTime)
 	{
 		for (int32 Index(0); Index < NumPaths(PathType); ++Index)
 		{
-			UpdateAnimatedObjects(FAnimPathIdentifier(PathType, Index), DeltaTime, bTimelineMode);
+			UpdateAnimatedObjects(FAnimPathIdentifier(PathType, Index), DeltaTime, FrameDeltaTime, bTimelineMode);
 		}
 	}
-
-	// Update articulated vehicles
-	//if (HasArticulatedVehicleSupport())
-	//{
-	//	AVConnector->UpdateArticulatedVehicles(DeltaTime, bTimelineMode);
-	//}
 }
 
 void AITwinPathAnimTool::FImpl::ZoomOnPath(FAnimPathIdentifier PathHandle)
@@ -2168,9 +2381,16 @@ void AITwinPathAnimTool::FImpl::ResetAnimation(FAnimPathIdentifier PathHandle)
 	if (!ensure(PathHandle.IsValid(NumPaths(PathHandle.PathType))))
 		return;
 
-	auto PathHelper = GetAnimPathHelper(PathHandle);
+	auto PathHelper = GetMutableAnimPathHelper(PathHandle);
 	if (!PathHelper)
 		return;
+
+	// Reset the vehicle connector's playback-derived state alongside the path populations.
+	// A zero-time reset is intentional: the next normal tick advances from the path start,
+	// while a timeline tick immediately supplies its current absolute time.
+	if (HasArticulatedVehicleSupport())
+		AVConnector->UpdateArticulatedVehicles(PathHelper, 0.f, 0.f, false, true);
+
 	for (auto Population : PathHelper->Populations)
 	{
 		if (!Population.IsValid())
@@ -2258,6 +2478,23 @@ void AITwinPathAnimTool::FImpl::ShowOnlyAnimPathProxiesOfType(EITwinAnimPathType
 void AITwinPathAnimTool::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	if (Impl->AVConnector.IsValid())
+	{
+		// Actor ticks can overlap parallel Mass processing, even on the game thread.
+		// Population can synchronously spawn Mass entities, and playback updates mutate
+		// connector arrays read by processors. Move the whole update to the world timer
+		// phase (after PostPhysics completes, before the FrameEnd/LastDemotable phase).
+		// Keep the frame delta exactly once; sample the timeline clock at execution.
+		const TWeakObjectPtr<AITwinAVConnector> Connector = Impl->AVConnector;
+		GetWorldTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this, Connector, DeltaTime]()
+		{
+			if (!IsActorBeingDestroyed() && !GetWorld()->bIsTearingDown
+				&& Connector.IsValid() && Impl->AVConnector == Connector)
+				Impl->UpdateAllAnimatedObjects(DeltaTime);
+		}));
+		return;
+	}
 
 	Impl->UpdateAllAnimatedObjects(DeltaTime);
 }

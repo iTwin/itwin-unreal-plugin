@@ -66,9 +66,7 @@ public:
 FReusableJsonQueries::FImpl::FImpl(UObject const& Owner,
 	FString const& InBaseUrlNoSlash, FAllocateRequest const& AllocateRequest,
 	uint8_t const SimultaneousRequestsAllowed, FCheckRequest const& InCheckRequest, ITwinHttp::FMutex& InMutex,
-	TCHAR const* const InRecordToFolder, int const InRecorderSessionIndex,
-	TCHAR const* const InSimulateFromFolder, std::function<FString()> const& InGetBearerToken,
-	std::function<bool()> const& InFreezeNextBatches)
+	std::function<FString()> const& InGetBearerToken, std::function<bool()> const& InFreezeNextBatches)
 : BaseUrlNoSlash(InBaseUrlNoSlash)
 , CheckRequest(InCheckRequest)
 , GetBearerToken(InGetBearerToken)
@@ -77,34 +75,12 @@ FReusableJsonQueries::FImpl::FImpl(UObject const& Owner,
 , Cache(Owner, InMutex)
 , IsThisValid(std::make_shared<std::atomic_bool>(true))
 {
-	if (InSimulateFromFolder && !FString(InSimulateFromFolder).IsEmpty()
-		&& Cache.LoadSessionSimulation(InSimulateFromFolder))
-	{
-		ReplayMode = ReusableJsonQueries::EReplayMode::OnDemandSimulation;
-	}
 	// Allocate those even when simulating! (see DoEmitRequest)
 	AvailableRequestSlots = SimultaneousRequestsAllowed;
 	RequestsPool.resize(SimultaneousRequestsAllowed);
 	for (auto& FromPool : RequestsPool)
 	{
 		FromPool.Request = AllocateRequest();
-	}
-	if (InRecordToFolder && !FString(InRecordToFolder).IsEmpty())
-	{
-		FString PathBase = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
-		if (ensure(IFileManager::Get().DirectoryExists(*PathBase)))
-		{
-			PathBase = FPaths::Combine(PathBase,
-				ITwinServerEnvironment::ToName(EITwinEnvironment::Dev).ToString(),
-				InRecordToFolder,
-				FString::Printf(TEXT("%s_session%02d"), *FDateTime::Now().ToString(), InRecorderSessionIndex));
-			if (IFileManager::Get().DirectoryExists(*PathBase)
-				|| ensure(IFileManager::Get().MakeDirectory(*PathBase, /*recurse*/true)))
-			{
-				if (Cache.Initialize(PathBase, EITwinEnvironment::Dev, TEXT("Dev-RecordToFolder"), true))
-					bIsRecordingForSimulation = true;
-			}
-		}
 	}
 } // ctor
 
@@ -389,10 +365,6 @@ void FReusableJsonQueries::FImpl::DoEmitRequest(FPoolRequest& FromPool, FRequest
 		[[fallthrough]];// cache miss -> send request
 	case ReusableJsonQueries::EReplayMode::None:
 		FromPool.bTryFromCache = false;
-		if (bIsRecordingForSimulation)
-		{
-			Cache.RecordQuery(FromPool.Request);
-		}
 		// "Single" delegate, no need to Unbind to reuse:
 		FromPool.Request->OnProcessRequestComplete().BindLambda(
 			[&FromPool, Callback=std::move(Handler)]
@@ -513,13 +485,10 @@ bool FReusableJsonQueries::FImpl::HandlePendingQueries()
 
 FReusableJsonQueries::FReusableJsonQueries(UObject const& Owner, FString const& InBaseUrlNoSlash,
 		FAllocateRequest const& AllocateRequest, uint8_t const SimultaneousRequestsAllowed,
-		FCheckRequest const& InCheckRequest, ITwinHttp::FMutex& InMutex, TCHAR const* const InRecordToFolder,
-		int const InRecorderSessionIndex, TCHAR const* const InSimulateFromFolder,
-		std::function<FString()> const& InGetBearerToken,
-		std::function<bool()> const& FreezeNextBatches)
+		FCheckRequest const& InCheckRequest, ITwinHttp::FMutex& InMutex,
+		std::function<FString()> const& InGetBearerToken, std::function<bool()> const& FreezeNextBatches)
 : Impl(MakePimpl<FReusableJsonQueries::FImpl>(Owner, InBaseUrlNoSlash, AllocateRequest,
-	SimultaneousRequestsAllowed, InCheckRequest, InMutex, InRecordToFolder, InRecorderSessionIndex,
-	InSimulateFromFolder, InGetBearerToken, FreezeNextBatches))
+	SimultaneousRequestsAllowed, InCheckRequest, InMutex, InGetBearerToken, FreezeNextBatches))
 {
 }
 
@@ -631,7 +600,7 @@ void FReusableJsonQueries::InitializeCache(FString const& CacheFolder, EITwinEnv
 {
 	ITwinHttp::FLock Lock(Impl->Mutex);
 	ensure(ReusableJsonQueries::EReplayMode::None == Impl->ReplayMode);
-	if (Impl->Cache.Initialize(CacheFolder, Env, DisplayName, false, bUnitTesting))
+	if (Impl->Cache.Initialize(CacheFolder, Env, DisplayName, bUnitTesting))
 		Impl->ReplayMode = ReusableJsonQueries::EReplayMode::TryLocalCache;
 }
 

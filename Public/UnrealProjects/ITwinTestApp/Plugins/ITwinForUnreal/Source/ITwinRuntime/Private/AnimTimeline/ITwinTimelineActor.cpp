@@ -7,8 +7,8 @@
 +--------------------------------------------------------------------------------------*/
 
 #include <AnimTimeline/ITwinTimelineActor.h>
-#include <AnimTimeline/ITwinLookAtCameraModifier.h>
-#include <AnimTimeline/ITwinLookAtTargetActor.h>
+#include <AnimTimeline/ITwinCameraTargetModifier.h>
+#include <AnimTimeline/ITwinCameraTargetActor.h>
 #include <AnimTimeline/ITwinSequencerHelper.h>
 #include <AnimTimeline/ITwinTimelineClipMapping.h>
 #include <AnimTimeline/ReadWriteHelper.h>
@@ -17,10 +17,8 @@
 #include <ITwinUtilityLibrary.h>
 #include <Math/UEMathConversion.h>
 #include <Population/ITwinPopulation.h>
-
-#if WITH_EDITOR
+#include <PathAnimation/ITwinPathAnimTool.h>
 #include <Helpers/WorldSingleton.h>
-#endif
 
 #include <Camera/CameraActor.h>
 #include <Camera/CameraComponent.h>
@@ -135,23 +133,23 @@ private:
 	TArray<TStrongObjectPtr<UMovieSceneTrack> > Tracks_; // maps all the parameters animated by the timeline to their respective tracks
 	//! Proxy actor following the tracked ISM instance, when this clip's camera tracks one.
 	//! Weak: the actor lives in the world, we must not keep it alive past level teardown.
-	TWeakObjectPtr<AITwinLookAtTargetActor> pTrackingProxy_;
+	TWeakObjectPtr<AITwinCameraTargetActor> pTrackingProxy_;
 	//! Camera modifier re-aiming the POV during playback, when this clip's camera tracks an
 	//! instance. Owned by the player camera manager, hence weak: see ClearLookAtModifier().
-	TWeakObjectPtr<UITwinLookAtCameraModifier> pLookAtModifier_;
+	TWeakObjectPtr<UITwinCameraTargetModifier> pLookAtModifier_;
 	//! Proxy of the instance the camera rides on, when this clip follows one. Distinct from
 	//! pTrackingProxy_: a camera may sit in a car (follow) while aiming at a building (look-at).
-	TWeakObjectPtr<AITwinLookAtTargetActor> pFollowProxy_;
+	TWeakObjectPtr<AITwinCameraTargetActor> pFollowProxy_;
 
 public:
 	ClipData()
 	{}
 
-	AITwinLookAtTargetActor* GetTrackingProxy() const { return pTrackingProxy_.Get(); }
-	void SetTrackingProxy(AITwinLookAtTargetActor* Proxy) { pTrackingProxy_ = Proxy; }
+	AITwinCameraTargetActor* GetTrackingProxy() const { return pTrackingProxy_.Get(); }
+	void SetTrackingProxy(AITwinCameraTargetActor* Proxy) { pTrackingProxy_ = Proxy; }
 
-	UITwinLookAtCameraModifier* GetLookAtModifier() const { return pLookAtModifier_.Get(); }
-	void SetLookAtModifier(UITwinLookAtCameraModifier* Modifier) { pLookAtModifier_ = Modifier; }
+	UITwinCameraTargetModifier* GetLookAtModifier() const { return pLookAtModifier_.Get(); }
+	void SetLookAtModifier(UITwinCameraTargetModifier* Modifier) { pLookAtModifier_ = Modifier; }
 
 	//! The modifier lives on the player camera manager, not on the clip, so it must be removed
 	//! explicitly: dropping our pointer would leave it re-aiming the view forever.
@@ -159,7 +157,7 @@ public:
 	//! ClearClipTracking) need no world/controller of their own.
 	void ClearLookAtModifier()
 	{
-		UITwinLookAtCameraModifier* M = pLookAtModifier_.Get();
+		UITwinCameraTargetModifier* M = pLookAtModifier_.Get();
 		pLookAtModifier_.Reset();
 		if (!M)
 			return;
@@ -172,7 +170,7 @@ public:
 	//! Disables look-at tracking on the clip camera and destroys the proxy, if any.
 	void ClearTracking()
 	{
-		if (UITwinLookAtCameraModifier* M = pLookAtModifier_.Get())
+		if (UITwinCameraTargetModifier* M = pLookAtModifier_.Get())
 		{
 			M->Proxy = nullptr;
 			if (!M->FollowProxy.IsValid()) // follow may still need the modifier
@@ -185,7 +183,7 @@ public:
 			CineCam->LookatTrackingSettings.bEnableLookAtTracking = false;
 			CineCam->LookatTrackingSettings.ActorToTrack = nullptr;
 		}
-		if (AITwinLookAtTargetActor* Proxy = pTrackingProxy_.Get())
+		if (AITwinCameraTargetActor* Proxy = pTrackingProxy_.Get())
 		{
 			if (pCamera_)
 				pCamera_->RemoveTickPrerequisiteActor(Proxy);
@@ -194,18 +192,18 @@ public:
 		pTrackingProxy_.Reset();
 	}
 
-	AITwinLookAtTargetActor* GetFollowProxy() const { return pFollowProxy_.Get(); }
-	void SetFollowProxy(AITwinLookAtTargetActor* Proxy) { pFollowProxy_ = Proxy; }
+	AITwinCameraTargetActor* GetFollowProxy() const { return pFollowProxy_.Get(); }
+	void SetFollowProxy(AITwinCameraTargetActor* Proxy) { pFollowProxy_ = Proxy; }
 
 	void ClearFollow()
 	{
-		if (UITwinLookAtCameraModifier* M = pLookAtModifier_.Get())
+		if (UITwinCameraTargetModifier* M = pLookAtModifier_.Get())
 		{
 			M->FollowProxy = nullptr;
 			if (!M->Proxy.IsValid())
 				ClearLookAtModifier();
 		}
-		if (AITwinLookAtTargetActor* Proxy = pFollowProxy_.Get())
+		if (AITwinCameraTargetActor* Proxy = pFollowProxy_.Get())
 		{
 			if (pCamera_)
 				pCamera_->RemoveTickPrerequisiteActor(Proxy);
@@ -594,6 +592,7 @@ public:
 	int nextFreeClipID_ = 0;
 	int curClip_ = -1; ///< index of the current clip in the clip array
 	float curTime_ = 0.f; ///< current clip time in seconds (don't confuse with schedule time/date)
+	bool bFollowEditMode_ = false;
 	
 	std::shared_ptr<AdvViz::SDK::ITimelineKeyframe> copiedKF_; // used for copy-paste
 	//SynchroData synchroData_; // for now, we simply assign current UI date to each new key-frame
@@ -819,7 +818,8 @@ public:
 		}
 		auto& SeqHelper = *Owner.SequencerHelper;
 		// Finalize camera clip
-		for (size_t i = 0; i < timeline_->GetClipCount(); ++i)
+		const int ClipCount = GetClipsNum();
+		for (int i = 0; i < ClipCount; ++i)
 		{
 			auto clip = GetClip(i);
 			clip->InitCamera(Owner.GetWorld());
@@ -852,7 +852,7 @@ public:
 			UpdateTrackingViewOwnership();
 		};
 
-		if (clipIdx >= 0 && clipIdx < (int)timeline_->GetClipCount() && clipIdx != curClip_)
+		if (clipIdx >= 0 && clipIdx < GetClipsNum() && clipIdx != curClip_)
 		{
 			curClip_ = clipIdx;
 			if (updateSceneFromTimeline)
@@ -874,7 +874,7 @@ public:
 	float GetClipDuration(int clipIdx) const
 	{
 		float fDuration(0.f);
-		if (clipIdx >= 0 && clipIdx < timeline_->GetClipCount())
+		if (clipIdx >= 0 && clipIdx < GetClipsNum())
 		{
 			auto clip = GetClipConst(clipIdx);
 			if (clip)
@@ -890,7 +890,8 @@ public:
 	float GetTotalDuration() const
 	{
 		float fTotalDuration(0.f);
-		for (size_t i(0); i < timeline_->GetClipCount(); i++)
+		const int ClipCount = GetClipsNum();
+		for (int i = 0; i < ClipCount; i++)
 		{
 			auto clip = GetClipConst(i);
 			if (clip && clip->IsEnabled())
@@ -902,13 +903,13 @@ public:
 	// Get starting time of the clip within the sequence of clips
 	float GetClipStartTime(int clipIdx) const
 	{
-		if (clipIdx >= timeline_->GetClipCount())
+		if (clipIdx >= GetClipsNum())
 			return 0.f;
 
 		float fStartTime(0.f);
-		for (size_t i(1); i <= clipIdx; i++)
+		for (int i = 1; i <= clipIdx; i++)
 		{
-			auto clip = GetClipConst(i-1);
+			auto clip = GetClipConst(i - 1);
 			if (clip && clip->IsEnabled())
 				fStartTime += clip->GetDuration();
 		}
@@ -918,11 +919,13 @@ public:
 	void GetClipsStartTimes(TArray<float> &vTimes, bool bAppendLastDuration = false) const
 	{
 		vTimes.Empty();
-		if (timeline_->GetClipCount() == 0)
+
+		const int ClipCount = GetClipsNum();
+		if (ClipCount == 0)
 			return;
 
 		float fAccumTime(0.f);
-		for (size_t i(0); i < timeline_->GetClipCount(); i++)
+		for (int i = 0; i < ClipCount; i++)
 		{
 			if (auto clip = GetClipConst(i))
 			{
@@ -957,10 +960,11 @@ public:
 	void GetEnabledClipIndices(TArray<int>& vIndices, bool bSkipEmpty = false) const
 	{
 		vIndices.Empty();
-		if (timeline_->GetClipCount() == 0)
+		const int ClipCount = GetClipsNum();
+		if (ClipCount == 0)
 			return;
 
-		for (size_t i(0); i < timeline_->GetClipCount(); i++)
+		for (int i = 0; i < ClipCount; i++)
 		{
 			if (auto const clip = GetClipConst(i))
 			{
@@ -972,7 +976,8 @@ public:
 
 	bool HasClipsToExport() const
 	{
-		for (size_t i(0); i < timeline_->GetClipCount(); i++)
+		const int ClipCount = GetClipsNum();
+		for (int i = 0; i < ClipCount; i++)
 		{
 			if (auto clip = GetClipConst(i))
 			{
@@ -1006,7 +1011,7 @@ public:
 		auto& SeqHelper = *Owner.SequencerHelper;
 		SeqHelper.AddNewClip(clipdata->GetCamera(), AnimTracksInfo_, clipdata->GetTracks());
 
-		curClip_ = timeline_->GetClipCount() - 1;
+		curClip_ = GetClipsNum() - 1;
 		curTime_ = 0.f;
 		UpdateTrackingViewOwnership();
 		return clip;
@@ -1014,7 +1019,7 @@ public:
 
 	void DuplicateClip(int clipIdx)
 	{
-		if (clipIdx >= 0 && clipIdx < (int)timeline_->GetClipCount())
+		if (clipIdx >= 0 && clipIdx < GetClipsNum())
 		{
 			auto clip = GetClip(clipIdx);
 			FString sName = clip->GetNameU() + FString(TEXT("_copy"));
@@ -1025,11 +1030,18 @@ public:
 				sNewName = FString::Printf(TEXT("%s_%d"), *sName, ++ind);
 			}
 
-			int newClipIdx = timeline_->GetClipCount();
+			int newClipIdx = GetClipsNum();
 			AppendClip(sNewName);
 			auto newClip = GetClip(newClipIdx);
-			BE_ASSERT(newClip);
-			for (int i(0); i < clip->GetKeyframeCount(); ++i)
+
+			if (!newClip)
+			{
+				BE_ISSUE("DuplicateClip: could not create a new clip");
+				return;
+			}
+
+			const size_t KFCount = clip->GetKeyframeCount();
+			for (size_t i = 0; i < KFCount; ++i)
 			{
 				if (auto kf = clip->GetKeyframeByIndex(i))
 				{
@@ -1039,6 +1051,63 @@ public:
 
 			newClip->bSynchroAnim = clip->bSynchroAnim;
 			newClip->bAtmoAnim = clip->bAtmoAnim;
+
+			CopyClipTargets(*clip, newClipIdx);
+		}
+	}
+
+	//! Gives the clip at DstIdx the same follow / look-at targets as Src (runtime-only data, not
+	//! part of the SDK key-frames). Proxies are never shared: each clip gets its own.
+	void CopyClipTargets(ClipData const& Src, int DstIdx)
+	{
+		ClipData* Dst = GetClip(DstIdx);
+		if (!Dst)
+			return;
+
+		if (AITwinCameraTargetActor const* SrcFollow = Src.GetFollowProxy())
+		{
+			AITwinPopulation* Pop = nullptr;
+			int32 InstanceIdx = INDEX_NONE;
+			if (SrcFollow->GetInstanceTarget(Pop, InstanceIdx) && Pop)
+			{
+				const bool bFollowRotation =
+					SrcFollow->GetFollowSpace() == AITwinCameraTargetActor::EFollowSpace::FullRelative;
+				TOptional<FTransform> Offset;
+				if (SrcFollow->HasFollowOffset())
+					Offset = SrcFollow->GetFollowOffset();
+				if (SetClipFollowTarget(DstIdx, Pop, InstanceIdx, bFollowRotation, Offset))
+				{
+					if (AITwinCameraTargetActor* DstFollow = Dst->GetFollowProxy())
+					{
+						if (SrcFollow->GetTargetKey())
+							DstFollow->SetTargetKey(*SrcFollow->GetTargetKey());
+					}
+				}
+			}
+		}
+
+		if (AITwinCameraTargetActor const* SrcTrack = Src.GetTrackingProxy())
+		{
+			bool bCopied = false;
+			AITwinPopulation* Pop = nullptr;
+			int32 InstanceIdx = INDEX_NONE;
+			if (SrcTrack->GetInstanceTarget(Pop, InstanceIdx) && Pop)
+				bCopied = SetClipTrackingTarget(DstIdx, Pop, InstanceIdx);
+			else if (SrcTrack->IsFixedWorldTarget())
+				bCopied = SetClipTrackingWorldTarget(DstIdx, SrcTrack->GetActorLocation());
+			if (bCopied)
+			{
+				if (AITwinCameraTargetActor* DstTrack = Dst->GetTrackingProxy())
+				{
+					if (SrcTrack->GetTargetKey())
+						DstTrack->SetTargetKey(*SrcTrack->GetTargetKey());
+				}
+				auto const* SrcCam = Cast<ACineCameraActor>(Src.GetCamera());
+				auto* DstCam = Cast<ACineCameraActor>(Dst->GetCamera());
+				if (SrcCam && DstCam)
+					DstCam->LookatTrackingSettings.LookAtTrackingInterpSpeed =
+						SrcCam->LookatTrackingSettings.LookAtTrackingInterpSpeed;
+			}
 		}
 	}
 
@@ -1049,7 +1118,7 @@ public:
 
 		if (clipIdx < 0)
 			clipIdx = curClip_;
-		if (clipIdx >= 0 && clipIdx < (int)timeline_->GetClipCount())
+		if (clipIdx >= 0 && clipIdx < GetClipsNum())
 		{
 			auto clip = GetClip(clipIdx);
 
@@ -1062,16 +1131,16 @@ public:
 
 			timeline_->RemoveClip(clipIdx);
 
-			auto const count = (int)timeline_->GetClipCount();
+			const int NewClipCount = GetClipsNum();
 			
 			// adjust currently selected clip index if needed
 			if (curClip_ == clipIdx)
-				curClip_ = (count > 0) ? 0 : -1;
+				curClip_ = (NewClipCount > 0) ? 0 : -1;
 			else if (curClip_ > clipIdx)
 				curClip_--;
 			
 			// "free" new clip name IDs if the deleted clip was the last one in the list
-			if (count >= 0 && clipIdx == count)
+			if (NewClipCount >= 0 && clipIdx == NewClipCount)
 			{
 				--nextFreeClipID_;
 			}
@@ -1081,9 +1150,17 @@ public:
 		}
 	}
 
-	void MoveClip(size_t indexSrc, size_t indexDst)
+	void MoveClip(int indexSrc, int indexDst)
 	{
+		// Beware AdvViz::SDK::ITimelineClip::MoveClip works with size_t indices.
+		if (indexSrc < 0 || indexDst < 0)
+		{
+			return;
+		}
+		// Proxies and modifier belong to the clip object, which the SDK moves as a whole, so they
+		// follow it. Only the per-index view ownership (current clip) must be refreshed.
 		timeline_->MoveClip(indexSrc, indexDst);
+		UpdateTrackingViewOwnership();
 	}
 
 	bool HasAnyPlaybackOwnershipTargets() const
@@ -1094,7 +1171,7 @@ public:
 	void RefreshPlaybackOwnershipPresence()
 	{
 		bHasAnyPlaybackOwnershipTargets_ = false;
-		const int ClipCount = static_cast<int>(GetClipsNum());
+		const int ClipCount = GetClipsNum();
 		for (int i = 0; i < ClipCount; ++i)
 		{
 			ClipData* Clip = GetClip(i);
@@ -1110,19 +1187,19 @@ public:
 
 	//! The clip's camera modifier is shared by look-at and follow: both must override the POV
 	//! during playback, and both are defeated if applied anywhere else (see the class doc of
-	//! UITwinLookAtCameraModifier). Created on demand; removed by ClearLookAtModifier() once
+	//! UITwinCameraTargetModifier). Created on demand; removed by ClearLookAtModifier() once
 	//! neither feature uses it any more.
-	UITwinLookAtCameraModifier* EnsureLookAtModifier(ClipData& clip)
+	UITwinCameraTargetModifier* EnsureLookAtModifier(ClipData& clip)
 	{
-		if (UITwinLookAtCameraModifier* M = clip.GetLookAtModifier())
+		if (UITwinCameraTargetModifier* M = clip.GetLookAtModifier())
 			return M;
 		auto* CineCam = Cast<ACineCameraActor>(clip.GetCamera());
 		UWorld* World = Owner.GetWorld();
 		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 		if (!CineCam || !PC || !PC->PlayerCameraManager)
 			return nullptr;
-		auto* M = Cast<UITwinLookAtCameraModifier>(
-			PC->PlayerCameraManager->AddNewCameraModifier(UITwinLookAtCameraModifier::StaticClass()));
+		auto* M = Cast<UITwinCameraTargetModifier>(
+			PC->PlayerCameraManager->AddNewCameraModifier(UITwinCameraTargetModifier::StaticClass()));
 		if (M)
 		{
 			M->CineCam = CineCam;
@@ -1149,7 +1226,7 @@ public:
 			return false;
 		}
 
-		AITwinLookAtTargetActor* Proxy = clip->GetFollowProxy();
+		AITwinCameraTargetActor* Proxy = clip->GetFollowProxy();
 		if (Proxy)
 		{
 			Proxy->SetTarget(*Population, InstanceIndex); // retarget, keep the same proxy
@@ -1158,7 +1235,7 @@ public:
 		{
 			// Deliberately no camera: this proxy only *positions* the view from the instance
 			// pose, it must never aim it. CameraToDrive is what makes a proxy apply the cine
-			// camera's LookatTrackingSettings in AITwinLookAtTargetActor::Tick, so passing the
+			// camera's LookatTrackingSettings in AITwinCameraTargetActor::Tick, so passing the
 			// clip camera here would make the follow proxy re-aim the view right after placing
 			// it - stealing the job of the look-at proxy, and breaking the "passenger" case
 			// (ride a car, look at a building) by overriding the aim with the follow rotation.
@@ -1167,20 +1244,23 @@ public:
 			// Playback is likewise not a reason to pass it: the level sequence rewrites the
 			// camera transform every frame, and the proxy ticks in TG_PrePhysics, before that
 			// evaluation - so a camera here would achieve nothing during playback anyway.
-			Proxy = AITwinLookAtTargetActor::Spawn(*Population, InstanceIndex, /*CameraToDrive*/nullptr);
+			Proxy = AITwinCameraTargetActor::Spawn(*Population, InstanceIndex, /*CameraToDrive*/nullptr);
 			if (!Proxy)
 				return false;
 			clip->SetFollowProxy(Proxy);
 		}
+		CaptureTargetKey(*Proxy, *Population, InstanceIndex);
+		Proxy->SetFreeView(bFollowEditMode_);
 
-		// Seed the offset from wherever the user currently stands, so that enabling follow never
+		// Seed the offset from wherever
 		// moves the view: "keep me here, relative to this instance". Avoids having to decide on
 		// presets (driver seat, chase distance...) before the UX is defined.
 		auto const Space = bFollowRotation
-			? AITwinLookAtTargetActor::EFollowSpace::FullRelative
-			: AITwinLookAtTargetActor::EFollowSpace::LocationOnly;
+			? AITwinCameraTargetActor::EFollowSpace::FullRelative
+			: AITwinCameraTargetActor::EFollowSpace::LocationOnly;
 		// Without an explicit placement, seed from wherever the user currently stands ("keep me
 		// here, relative to this instance"), so that enabling follow never moves the view.
+		RefreshFollowOffsetKeys(*clip);
 		Proxy->SetFollowOffset(
 			ExplicitOffset.IsSet()
 			? *ExplicitOffset
@@ -1189,7 +1269,7 @@ public:
 			Space);
 
 		// Playback follow goes through the same modifier as the look-at.
-		if (UITwinLookAtCameraModifier* M = EnsureLookAtModifier(*clip))
+		if (UITwinCameraTargetModifier* M = EnsureLookAtModifier(*clip))
 		{
 			M->FollowProxy = Proxy;
 		}
@@ -1216,38 +1296,111 @@ public:
 
 	void ClearAllClipFollow()
 	{
-		const int ClipCount = static_cast<int>(GetClipsNum());
+		const int ClipCount = GetClipsNum();
 		for (int i(0); i < ClipCount; i++)
 			ClearClipFollowTarget(i, false);
 		UpdateTrackingViewOwnership();
 	}
 
-	bool SetClipTrackingTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex)
+	FDelegateHandle PathRepopulatedHandle_;
+	//! Path tool PathRepopulatedHandle_ is bound to; kept to unbind it.
+	TWeakObjectPtr<AITwinPathAnimTool> PathAnimTool_;
+
+	//! Describes the instance by lane/asset/index when it is animated by a path, and listens to the path
+	//! tool so that the proxy can be retargeted when the animation is recomputed.
+	//! The index is ranked at the time the animations are frozen at (the timeline time when it is open).
+	void CaptureTargetKey(AITwinCameraTargetActor& Proxy, AITwinPopulation& Population, int32 InstanceIndex)
+	{
+		AITwinPathAnimTool* Tool = TWorldSingleton<AITwinPathAnimTool>().Get(Owner.GetWorld());
+		if (!Tool)
+			return;
+		float Time = 0.f;
+		if (Tool->GetTimelineFixedTime.IsBound())
+			Time = Tool->GetTimelineFixedTime.Execute().Get(0.f);
+		FITwinInstanceTargetKey Key;
+		if (!Tool->MakeInstanceTargetKey(Population, InstanceIndex, Time, Key))
+			return;
+		Proxy.SetTargetKey(Key);
+		if (!PathRepopulatedHandle_.IsValid())
+		{
+			PathAnimTool_ = Tool;
+			PathRepopulatedHandle_ = Tool->AnimPathRepopulatedEvent.AddRaw(this, &FImpl::OnPathRepopulated);
+		}
+	}
+
+	void UnbindPathRepopulated()
+	{
+		if (PathRepopulatedHandle_.IsValid())
+		{
+			if (AITwinPathAnimTool* Tool = PathAnimTool_.Get())
+				Tool->AnimPathRepopulatedEvent.Remove(PathRepopulatedHandle_);
+			PathRepopulatedHandle_.Reset();
+		}
+	}
+
+	void RetargetProxy(AITwinPathAnimTool& Tool, FAnimPathIdentifier PathHandle, AITwinCameraTargetActor* Proxy)
+	{
+		if (!Proxy || !Proxy->GetTargetKey())
+			return;
+		FITwinInstanceTargetKey const Key = *Proxy->GetTargetKey();
+		// The proxy may track an instance of another path.
+		if ((uint64)Tool.GetPathRefId(PathHandle).ID() != Key.AnimPathRefIdValue)
+			return;
+		AITwinPopulation* NewPop = nullptr;
+		int32 NewIdx = INDEX_NONE;
+		if (Tool.ResolveInstanceTargetKey(Key, NewPop, NewIdx) && NewPop)
+		{
+			Proxy->SetTarget(*NewPop, NewIdx);
+			Proxy->SetTargetKey(Key); // SetTarget resets it: keep the original description
+		}
+	}
+
+	void OnPathRepopulated(FAnimPathIdentifier PathHandle)
+	{
+		// Both roles are retargeted: a clip may look at one instance and follow another.
+		AITwinPathAnimTool* Tool = PathAnimTool_.Get();
+		if (!Tool)
+			return;
+		const int ClipCount = GetClipsNum();
+		for (int i(0); i < ClipCount; i++)
+		{
+			if (ClipData* clip = GetClip(i))
+			{
+				RetargetProxy(*Tool, PathHandle, clip->GetTrackingProxy());
+				RetargetProxy(*Tool, PathHandle, clip->GetFollowProxy());
+			}
+		}
+	}
+
+	//! Shared implementation of the SetClipTracking* functions:
+	//! SpawnProxy) the clip's tracking proxy, then enables look-at tracking on the clip's cine camera.
+	bool SetClipTrackingProxyTarget(int clipIdx, char const* TargetKindForLog,
+		TFunctionRef<void(AITwinCameraTargetActor&)> Retarget,
+		TFunctionRef<AITwinCameraTargetActor*(ACineCameraActor*)> SpawnProxy)
 	{
 		ON_SCOPE_EXIT
 		{
 			UpdateTrackingViewOwnership();
 		};
 		ClipData* clip = GetClip(clipIdx);
-		if (!clip || !Population || InstanceIndex == INDEX_NONE
-			|| InstanceIndex >= Population->GetNumberOfInstances())
+		if (!clip)
 			return false;
 
 		auto* CineCam = Cast<ACineCameraActor>(clip->GetCamera());
 		if (!CineCam)
 		{
-			BE_LOGW("Timeline", "Clip " << clipIdx << " has no cine camera, cannot track an instance");
+			BE_LOGW("Timeline", "Clip " << clipIdx << " has no cine camera, cannot track " << TargetKindForLog);
 			return false;
 		}
 
-		AITwinLookAtTargetActor* Proxy = clip->GetTrackingProxy();
+		AITwinCameraTargetActor* Proxy = clip->GetTrackingProxy();
 		if (Proxy)
 		{
-			Proxy->SetTarget(*Population, InstanceIndex); // retarget, keep the same proxy
+			Retarget(*Proxy); // retarget, keep the same proxy
 		}
 		else
 		{
-			Proxy = AITwinLookAtTargetActor::Spawn(*Population, InstanceIndex, CineCam);
+			Proxy = SpawnProxy(CineCam);
 			if (!Proxy)
 				return false;
 			clip->SetTrackingProxy(Proxy);
@@ -1264,16 +1417,50 @@ public:
 
 		// Playback needs a camera modifier: the sequence's transform track overwrites the
 		// camera rotation every frame, and no tick group can win that race (see the class doc
-		// of UITwinLookAtCameraModifier).
-		if (UITwinLookAtCameraModifier* M = EnsureLookAtModifier(*clip))
+		// of UITwinCameraTargetModifier).
+		if (UITwinCameraTargetModifier* M = EnsureLookAtModifier(*clip))
 		{
 			M->Proxy = Proxy;
 		}
 		RefreshPlaybackOwnershipPresence();
-
-		BE_LOGI("Timeline", "Clip " << clipIdx << " tracks instance " << InstanceIndex
-			<< " of population " << TCHAR_TO_UTF8(*Population->GetAssetPath()));
 		return true;
+	}
+
+	bool SetClipTrackingTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex)
+	{
+		if (!Population || InstanceIndex == INDEX_NONE
+			|| InstanceIndex >= Population->GetNumberOfInstances())
+		{
+			UpdateTrackingViewOwnership();
+			return false;
+		}
+		const bool bOk = SetClipTrackingProxyTarget(clipIdx, "an instance",
+			[&](AITwinCameraTargetActor& P) { P.SetTarget(*Population, InstanceIndex); },
+			[&](ACineCameraActor* Cam) { return AITwinCameraTargetActor::Spawn(*Population, InstanceIndex, Cam); });
+		if (bOk)
+		{
+			if (ClipData* clip = GetClip(clipIdx))
+			{
+				if (AITwinCameraTargetActor* Proxy = clip->GetTrackingProxy())
+					CaptureTargetKey(*Proxy, *Population, InstanceIndex);
+			}
+			BE_LOGI("Timeline", "Clip " << clipIdx << " tracks instance " << InstanceIndex
+				<< " of population " << TCHAR_TO_UTF8(*Population->GetAssetPath()));
+		}
+		return bOk;
+	}
+
+	bool SetClipTrackingWorldTarget(int clipIdx, FVector const& WorldPosition)
+	{
+		const bool bOk = SetClipTrackingProxyTarget(clipIdx, "a world target",
+			[&](AITwinCameraTargetActor& P) { P.SetFixedWorldTarget(WorldPosition); },
+			[&](ACineCameraActor* Cam) { return AITwinCameraTargetActor::Spawn(Cam->GetWorld(), WorldPosition, Cam); });
+		if (bOk)
+		{
+			BE_LOGI("Timeline", "Clip " << clipIdx << " tracks world position ("
+				<< WorldPosition.X << ", " << WorldPosition.Y << ", " << WorldPosition.Z << ")");
+		}
+		return bOk;
 	}
 
 	void ClearClipTracking(int clipIdx, bool bUpdateViewOwnership = true)
@@ -1291,7 +1478,7 @@ public:
 
 	void ClearAllClipTracking()
 	{
-		const int ClipCount = static_cast<int>(GetClipsNum());
+		const int ClipCount = GetClipsNum();
 		for (int i(0); i < ClipCount; i++)
 			ClearClipTracking(i, false);
 		UpdateTrackingViewOwnership();
@@ -1300,17 +1487,17 @@ public:
 	//! Takes every clip out of playback mode, handing the view back to the manual path.
 	void DeactivateAllLookAtModifiers()
 	{
-		const int ClipCount = static_cast<int>(GetClipsNum());
+		const int ClipCount = GetClipsNum();
 		for (int i(0); i < ClipCount; i++)
 		{
 			ClipData* Clip = GetClip(i);
 			if (!Clip)
 				continue;
-			if (UITwinLookAtCameraModifier* M = Clip->GetLookAtModifier())
+			if (UITwinCameraTargetModifier* M = Clip->GetLookAtModifier())
 				M->bActiveForPlayback = false;
-			if (AITwinLookAtTargetActor* P = Clip->GetTrackingProxy())
+			if (AITwinCameraTargetActor* P = Clip->GetTrackingProxy())
 				P->SetPlaybackActive(false);
-			if (AITwinLookAtTargetActor* F = Clip->GetFollowProxy())
+			if (AITwinCameraTargetActor* F = Clip->GetFollowProxy())
 				F->SetPlaybackActive(false);
 		}
 	}
@@ -1327,7 +1514,7 @@ public:
 	//!    (notably outside PIE).
 	void ApplyPlaybackCameraOwnership(AActor* ActiveCamera)
 	{
-		const int ClipCount = static_cast<int>(GetClipsNum());
+		const int ClipCount = GetClipsNum();
 		for (int i(0); i < ClipCount; i++)
 		{
 			ClipData* Clip = GetClip(i);
@@ -1336,13 +1523,13 @@ public:
 
 			const bool bActive = (Clip->GetCamera() == ActiveCamera);
 
-			if (UITwinLookAtCameraModifier* M = Clip->GetLookAtModifier())
+			if (UITwinCameraTargetModifier* M = Clip->GetLookAtModifier())
 				M->bActiveForPlayback = bActive;
 
-			if (AITwinLookAtTargetActor* P = Clip->GetTrackingProxy())
+			if (AITwinCameraTargetActor* P = Clip->GetTrackingProxy())
 				P->SetPlaybackActive(bActive);
 
-			if (AITwinLookAtTargetActor* F = Clip->GetFollowProxy())
+			if (AITwinCameraTargetActor* F = Clip->GetFollowProxy())
 				F->SetPlaybackActive(bActive);
 		}
 	}
@@ -1352,15 +1539,15 @@ public:
 	//! or the set of proxies changes.
 	void UpdateTrackingViewOwnership()
 	{
-		const int ClipCount = static_cast<int>(GetClipsNum());
+		const int ClipCount = GetClipsNum();
 		for (int i(0); i < ClipCount; i++)
 		{
 			ClipData* clip = GetClip(i);
 			if (!clip)
 				continue;
 			const bool bIsCurrent = (i == curClip_);
-			AITwinLookAtTargetActor* Follow = clip->GetFollowProxy();
-			AITwinLookAtTargetActor* LookAt = clip->GetTrackingProxy();
+			AITwinCameraTargetActor* Follow = clip->GetFollowProxy();
+			AITwinCameraTargetActor* LookAt = clip->GetTrackingProxy();
 			if (Follow)
 				Follow->SetDrivesPlayerView(bIsCurrent);
 			if (LookAt)
@@ -1378,7 +1565,8 @@ public:
 	{
 		if (clipIdx >= 0 && clipIdx < timeline_->GetClipCount())
 		{
-			auto clip = timeline_->GetClipByIndex(clipIdx);
+			auto clip = timeline_->GetClipByIndex(
+				static_cast<size_t>(clipIdx));
 			BE_ASSERT(clip);
 			if (!clip)
 				return nullptr;
@@ -1394,7 +1582,8 @@ public:
 	{
 		if (clipIdx >= 0 && clipIdx < timeline_->GetClipCount())
 		{
-			auto clip = timeline_->GetClipByIndex(clipIdx);
+			auto clip = timeline_->GetClipByIndex(
+				static_cast<size_t>(clipIdx));
 			BE_ASSERT(clip);
 			if (!clip)
 				return nullptr;
@@ -1420,14 +1609,15 @@ public:
 		return -1;
 	}
 
-	size_t GetClipsNum() const
+	int GetClipsNum() const
 	{
-		return timeline_->GetClipCount();
+		return static_cast<int>(timeline_->GetClipCount());
 	}
 
 	ClipData* FindClipByCamera(AActor* pCamera)
 	{
-		for (size_t i(0); i < GetClipsNum(); i++)
+		const int ClipCount = GetClipsNum();
+		for (int i(0); i < ClipCount; i++)
 		{
 			auto clip = GetClip(i);
 			if (clip->GetCamera() == pCamera)
@@ -1439,8 +1629,9 @@ public:
 	void GetClipsNames(TArray<FString>& vClipNames)
 	{
 		vClipNames.Empty();
-		vClipNames.Reserve(GetClipsNum());
-		for (size_t i(0); i < GetClipsNum(); i++)
+		const int ClipCount = GetClipsNum();
+		vClipNames.Reserve(ClipCount);
+		for (int i(0); i < ClipCount; i++)
 		{
 			auto clip = GetClip(i);
 			vClipNames.Add(clip->GetNameU());
@@ -1539,11 +1730,33 @@ public:
 			fTime = SeqHelper.AddKeyFrame(clip->GetTracks(), fTime, ParamValues);
 		}
 		auto ret = clip->AddOrUpdateKeyFrame(fTime, KF);
-		// We may have changed the timeline in a way that affects the scene at the current time, no?
+		RefreshFollowOffsetKeys(*clip);
+		// We may have changed the timeline in a way that affects the scene at the current time.
 		// For example, when pasting over the currently selected keyframe, the scene was not updated, not even
 		// when capturing the new snapshot after the paste (azdev#1608359, second fix)
 		UpdateSceneFromTimeline();
 		return ret;
+	}
+
+	// Rebuilds the follow proxy's animated offset curve from the key-frames that recorded an offset.
+	void RefreshFollowOffsetKeys(ClipData& clip)
+	{
+		AITwinCameraTargetActor* Follow = clip.GetFollowProxy();
+		if (!Follow)
+			return;
+		TArray<FITwinFollowOffsetKey> Keys;
+		for (size_t i = 0; i < (size_t)clip.GetKeyframeCount(); ++i)
+		{
+			auto kf = clip.GetKeyframeByIndex(i);
+			if (!kf)
+				continue;
+			auto const& Data = (*kf)->GetData();
+			if (!Data.camera || !Data.camera->followOffset)
+				continue;
+			auto const& O = *Data.camera->followOffset;
+			Keys.Add({ (float)Data.time, ITwinFollowOffsetCurve::FromRaw(O.translation, O.rotation) });
+		}
+		Follow->SetFollowOffsetKeys(MoveTemp(Keys));
 	}
 
 	bool GetSynchroDateFromAvailableSchedules(FDateTime& Out, FString& ScheduleIDOut)
@@ -1572,6 +1785,21 @@ public:
 		if (auto const Aspect = UITwinUtilityLibrary::GetViewportAspectRatio())
 		{
 			KF.camera->aspectRatio = *Aspect;
+		}
+		// Editor mode of follow: record where the camera currently is relative to the followed
+		// instance, next to the (unchanged) world transform.
+		if (ClipData* clip = GetClip(clipIdx))
+		{
+			AITwinCameraTargetActor* Follow = clip->GetFollowProxy();
+			if (Follow && Follow->HasFollowOffset() && Follow->IsTargetValid()
+				&& !(pPlayer_.IsValid() && pPlayer_->IsPlaying()))
+			{
+				FTransform const Off = Follow->MakeFollowOffsetFromWorld(
+					ScreenUtils::GetCurrentViewTransform(Owner.GetWorld()), Follow->GetFollowSpace());
+				AdvViz::SDK::ITimelineKeyframe::FollowOffsetData Data;
+				ITwinFollowOffsetCurve::ToRaw(Off, Data.translation, Data.rotation);
+				KF.camera->followOffset = Data;
+			}
 		}
 
 		KF.synchro.emplace();
@@ -1736,7 +1964,7 @@ public:
 #endif
 	}
 
-	void UpdateCameraFromTime(AActor* pCamera, float fTime)
+	void UpdateCameraFromTime(AActor* pCamera, float fTime, float fClipStartTime = 0.f)
 	{
 		using ESetViewMode = ScreenUtils::ESetViewMode;
 
@@ -1744,6 +1972,18 @@ public:
 		auto const& SeqHelper = *Owner.SequencerHelper;
 
 		const bool bIsPlaying = (pPlayer_.IsValid() && pPlayer_->IsPlaying());
+		// Scrubbing / selecting a key-frame with the timeline open: from now on, the follow and
+		// look-at proxies of this clip may place/aim the view (see SetEditArmed).
+		if (bFollowEditMode_ && !bIsPlaying)
+		{
+			if (ClipData* ArmedClip = FindClipByCamera(pCamera))
+			{
+				if (AITwinCameraTargetActor* F = ArmedClip->GetFollowProxy())
+					F->SetEditArmed(true);
+				if (AITwinCameraTargetActor* T = ArmedClip->GetTrackingProxy())
+					T->SetEditArmed(true);
+			}
+		}
 		// If the timeline is playing, playback view remains owned by camera cuts + modifier.
 		// Only sync pawn/controller pose to ensure Cesium remains in sync.
 		const ESetViewMode SetViewMode = bIsPlaying
@@ -1754,12 +1994,26 @@ public:
 		// tracked instance's current pose.
 		if (ClipData* clip = FindClipByCamera(pCamera))
 		{
-			if (AITwinLookAtTargetActor* Follow = clip->GetFollowProxy())
+			if (AITwinCameraTargetActor* Follow = clip->GetFollowProxy())
 			{
+				// Offset keys are in clip time, like during playback (not sequence time).
+				Follow->SetFollowTime(fTime - fClipStartTime);
+				// Same as the playback modifier: do not depend on the proxy tick order.
+				Follow->RefreshFromInstance();
 				if (TOptional<FTransform> const FollowTM = Follow->GetFollowWorldTransform())
 				{
+					FRotator FollowRot = FollowTM->Rotator();
+					if (Follow->GetFollowSpace() == AITwinCameraTargetActor::EFollowSpace::LocationOnly)
+					{
+						// Location only: keep the heading keyframed by the transform track.
+						FVector KeyPos;
+						FRotator KeyRot;
+						if (SeqHelper.GetTransformAtTime(pCamera, fTime, KeyPos, KeyRot))
+							FollowRot = KeyRot;
+					}
 					ScreenUtils::SetCurrentView(Owner.GetWorld(), FollowTM->GetLocation(),
-												FollowTM->Rotator(), SetViewMode);
+												FollowRot, SetViewMode);
+					Follow->OnViewPlacedFromFollow();
 					return;
 				}
 			}
@@ -2010,7 +2264,7 @@ public:
 		if (isCameraCutActive)
 		{
 			// All clips are combined in one camera cut track -> find the clip that corresponds to the current playback time
-			for (size_t i(1); i < CurrentCutTrackStartTimes_.Num(); i++)
+			for (int i = 1; i < CurrentCutTrackStartTimes_.Num(); i++)
 			{
 				if (curTime_ < CurrentCutTrackStartTimes_[i])
 				{
@@ -2040,7 +2294,7 @@ public:
 			return;
 
 		//if (!isCameraCutActive) // for same reason as above, this would only work in PIE mode
-		UpdateCameraFromTime(pCamera, curTime_);
+		UpdateCameraFromTime(pCamera, curTime_, ClipStartTime);
 		if (pClip->bSynchroAnim)
 			UpdateSynchroDateFromTime(pClip, curTime_);
 		if (pClip->bAtmoAnim)
@@ -2115,7 +2369,10 @@ void AITwinTimelineActor::BeginPlay()
 void AITwinTimelineActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (Impl)
+	{
+		Impl->UnbindPathRepopulated();
 		Impl->ClearAllClipTracking();
+	}
 	Impl.Reset();
 	Super::EndPlay(EndPlayReason);
 }
@@ -2156,7 +2413,11 @@ void AITwinTimelineActor::Tick(float DeltaTime)
 			if (ClipIdx >= 0)
 			{
 				if (ClipData* Clip = Impl->GetClip(ClipIdx))
+				{
 					ActivePlaybackCamera = Clip->GetCamera();
+					if (AITwinCameraTargetActor* Follow = Clip->GetFollowProxy())
+						Follow->SetFollowTime(_TimeWithinClip);
+				}
 			}
 			Impl->ApplyPlaybackCameraOwnership(ActivePlaybackCamera);
 		}
@@ -2210,7 +2471,7 @@ void AITwinTimelineActor::RemoveAllClips(bool bRemoveEmptyOnly/* = false*/)
 {
 	if (!IsImplReady())
 		return;
-	for (int i(Impl->GetClipsNum()-1); i >= 0; i--)
+	for (int i = GetClipsNum() - 1; i >= 0; i--)
 	{
 		if (!bRemoveEmptyOnly || Impl->GetClip(i)->GetKeyframeCount() == 0)
 			Impl->RemoveClip(i);
@@ -2258,7 +2519,7 @@ void AITwinTimelineActor::RemoveClip(int clipIdx)
 	Impl->RemoveClip(clipIdx);
 }
 
-void AITwinTimelineActor::MoveClip(size_t indexSrc, size_t indexDst)
+void AITwinTimelineActor::MoveClip(int indexSrc, int indexDst)
 {
 	if (!IsImplReady())
 		return;
@@ -2278,7 +2539,7 @@ void AITwinTimelineActor::EnableAllClips(bool bEnable)
 	if (!IsImplReady())
 		return;
 
-	for (int i(Impl->GetClipsNum() - 1); i >= 0; i--)
+	for (int i = GetClipsNum() - 1; i >= 0; i--)
 		Impl->GetClip(i)->SetEnable(bEnable);
 }
 
@@ -2524,9 +2785,9 @@ int AITwinTimelineActor::GetKeyframeCount() const
 
 int AITwinTimelineActor::GetTotalKeyframeCount() const
 {
-	int nKFTotal(0);
-	const int nClips = GetClipsNum();
-	for (size_t i(0); i < nClips; i++)
+	int nKFTotal = 0;
+	const int ClipCount = GetClipsNum();
+	for (int i = 0; i < ClipCount; i++)
 	{
 		auto clip = Impl->GetClip(i);
 		if (clip && clip->IsEnabled())
@@ -2563,6 +2824,26 @@ bool AITwinTimelineActor::HasKeyFrameToPaste() const
 float AITwinTimelineActor::GetCurrentTime() const
 {
 	return Impl ? Impl->curTime_ : 0.f;
+}
+
+void AITwinTimelineActor::SetFollowEditMode(bool bEdit)
+{
+	if (!Impl)
+		return;
+	Impl->bFollowEditMode_ = bEdit;
+	for (int i = 0; i < Impl->GetClipsNum(); ++i)
+	{
+		ClipData* Clip = Impl->GetClip(i);
+		if (Clip && Clip->GetFollowProxy())
+			Clip->GetFollowProxy()->SetFreeView(bEdit);
+		if (Clip && !bEdit)
+		{
+			if (Clip->GetFollowProxy())
+				Clip->GetFollowProxy()->SetEditArmed(false);
+			if (Clip->GetTrackingProxy())
+				Clip->GetTrackingProxy()->SetEditArmed(false);
+		}
+	}
 }
 
 FDateTime AITwinTimelineActor::GetCurrentDate() const
@@ -2811,8 +3092,9 @@ bool AITwinTimelineActor::LinkClipsToCutTrack(int clipIdx/* = -1*/)
 	FString outMsg;
 	SeqHelper.AddCameraCutTrackToLevelSequence(true, bRes, outMsg);
 
-	float fTotalDuration(0.f);
-	for (size_t i(0); i < Impl->GetClipsNum(); i++)
+	float fTotalDuration = 0.f;
+	const int ClipCount = Impl->GetClipsNum();
+	for (int i = 0; i < ClipCount; i++)
 	{
 		Impl->CurrentCutTrackStartTimes_.Add(fTotalDuration);
 
@@ -2863,7 +3145,8 @@ bool AITwinTimelineActor::UnlinkClipsFromCutTrack()
 	FString outMsg;
 	SeqHelper.RemoveCameraCutTrackFromLevelSequence(bRes, outMsg);
 
-	for (size_t i(0); i < Impl->GetClipsNum(); i++)
+	const int ClipCount = Impl->GetClipsNum();
+	for (int i = 0; i < ClipCount; i++)
 	{
 		auto clip = Impl->GetClip(i);
 		float fStartTime = SeqHelper.GetStartTime(clip->GetCamera());
@@ -2921,13 +3204,13 @@ void AITwinTimelineActor::ReinitPlayer()
 	Impl->CreatePlayer();
 }
 
-void AITwinTimelineActor::SetClipFollowTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex,
+bool AITwinTimelineActor::SetClipFollowTarget(int clipIdx, AITwinPopulation* Population, int32 InstanceIndex,
 	bool bFollowRotation /*= true*/,
 	TOptional<FTransform> const& ExplicitOffset /*= {}*/)
 {
 	if (!IsImplReady())
-		return;
-	Impl->SetClipFollowTarget(clipIdx, Population, InstanceIndex, bFollowRotation, ExplicitOffset);
+		return false;
+	return Impl->SetClipFollowTarget(clipIdx, Population, InstanceIndex, bFollowRotation, ExplicitOffset);
 }
 
 void AITwinTimelineActor::ClearClipFollowTarget(int clipIdx)
@@ -2935,6 +3218,14 @@ void AITwinTimelineActor::ClearClipFollowTarget(int clipIdx)
 	if (!IsImplReady())
 		return;
 	Impl->ClearClipFollowTarget(clipIdx);
+}
+
+void AITwinTimelineActor::UnfollowTarget()
+{
+	const int32 ClipIdx = GetCurrentClipIndex();
+	if (ClipIdx < 0)
+		return;
+	ClearClipFollowTarget(ClipIdx);
 }
 
 bool AITwinTimelineActor::HasClipFollowTarget(int clipIdx) const
@@ -2946,12 +3237,19 @@ bool AITwinTimelineActor::HasClipFollowTarget(int clipIdx) const
 	return clip && clip->GetFollowProxy() != nullptr;
 }
 
-void AITwinTimelineActor::SetClipTrackingTarget(int clipIdx, AITwinPopulation* Population,
+bool AITwinTimelineActor::SetClipTrackingTarget(int clipIdx, AITwinPopulation* Population,
 												int32 InstanceIndex)
 {
 	if (!IsImplReady())
-		return;
-	Impl->SetClipTrackingTarget(clipIdx, Population, InstanceIndex);
+		return false;
+	return Impl->SetClipTrackingTarget(clipIdx, Population, InstanceIndex);
+}
+
+bool AITwinTimelineActor::SetClipTrackingWorldTarget(int clipIdx, FVector const& WorldPosition)
+{
+	if (!IsImplReady())
+		return false;
+	return Impl->SetClipTrackingWorldTarget(clipIdx, WorldPosition);
 }
 
 void AITwinTimelineActor::ClearClipTrackingTarget(int clipIdx)
@@ -2961,6 +3259,14 @@ void AITwinTimelineActor::ClearClipTrackingTarget(int clipIdx)
 	Impl->ClearClipTracking(clipIdx);
 }
 
+void AITwinTimelineActor::UntrackTarget()
+{
+	const int32 ClipIdx = GetCurrentClipIndex();
+	if (ClipIdx < 0)
+		return;
+	ClearClipTrackingTarget(ClipIdx);
+}
+
 bool AITwinTimelineActor::HasClipTrackingTarget(int clipIdx) const
 {
 	if (!Impl)
@@ -2968,6 +3274,17 @@ bool AITwinTimelineActor::HasClipTrackingTarget(int clipIdx) const
 	ClipData const* clip = Impl->GetClipConst(clipIdx);
 	// GetClipConst is const; the proxy getter must be const too (it is above).
 	return clip && clip->GetTrackingProxy() != nullptr;
+}
+
+bool AITwinTimelineActor::GetClipTrackingTarget(int clipIdx, AITwinPopulation*& OutPopulation, int32& OutInstanceIndex) const
+{
+	if (!Impl)
+		return false;
+	ClipData const* clip = Impl->GetClipConst(clipIdx);
+	AITwinCameraTargetActor const* Proxy = clip ? clip->GetTrackingProxy() : nullptr;
+	if (!Proxy)
+		return false;
+	return Proxy->GetInstanceTarget(OutPopulation, OutInstanceIndex);
 }
 
 void AITwinTimelineActor::SetClipTrackingInterpSpeed(int clipIdx, float Speed)
@@ -3026,45 +3343,6 @@ namespace
 		}
 		return nullptr;
 	}
-
-	//! First population that is *not* path-animated, to be used as a static point of interest.
-	//! Skips ExcludePop so that "follow the car and look at something else" cannot degenerate
-	//! into the car looking at itself.
-	AITwinPopulation* FindStaticPopulation(UWorld* World, AITwinPopulation const* ExcludePop)
-	{
-		for (TActorIterator<AITwinPopulation> PopIter(World); PopIter; ++PopIter)
-		{
-			if (*PopIter != ExcludePop && !(*PopIter)->IsPartOfPathAnimation()
-				&& (*PopIter)->GetNumberOfInstances() > 0)
-			{
-				return *PopIter;
-			}
-		}
-		return nullptr;
-	}
-}
-
-void AITwinTimelineActor::TrackSelectedInstance()
-{
-	const int32 ClipIdx = GetCurrentClipIndex();
-	if (ClipIdx < 0)
-		return;
-	for (TActorIterator<AITwinPopulation> PopIter(GetWorld()); PopIter; ++PopIter)
-	{
-		if ((*PopIter)->HasSelectedInstance())
-		{
-			SetClipTrackingTarget(ClipIdx, *PopIter, (*PopIter)->GetSelectedInstanceIndex());
-			break;
-		}
-	}
-}
-
-void AITwinTimelineActor::UntrackInstance()
-{
-	const int32 ClipIdx = GetCurrentClipIndex();
-	if (ClipIdx < 0)
-		return;
-	ClearClipTrackingTarget(ClipIdx);
 }
 
 void AITwinTimelineActor::DriveAnimatedInstance()
@@ -3083,28 +3361,6 @@ void AITwinTimelineActor::DriveAnimatedInstance()
 		MakeCockpitOffset(*AnimPop, 0));
 }
 
-void AITwinTimelineActor::FollowAnimatedInstance(bool bFollowRotation)
-{
-	const int32 ClipIdx = GetCurrentClipIndex();
-	if (ClipIdx < 0)
-		return;
-	AITwinPopulation* AnimPop = FindAnimatedPopulation(GetWorld());
-	if (!AnimPop)
-	{
-		BE_LOGW("Timeline", "No path-animated population with instances found");
-		return;
-	}
-	ClearClipTrackingTarget(ClipIdx); // pure third-person: no look-at override
-	SetClipFollowTarget(ClipIdx, AnimPop, 0, bFollowRotation);
-}
-
-void AITwinTimelineActor::UnfollowInstance()
-{
-	const int32 ClipIdx = GetCurrentClipIndex();
-	if (ClipIdx < 0)
-		return;
-	ClearClipFollowTarget(ClipIdx);
-}
 //===================================================================================
 
 
@@ -3199,85 +3455,3 @@ void ScreenUtils::SetCurrentViewRotation(UWorld* World, const FRotator& Rot)
 			Pawn->SetActorRotation(Rot);
 	}
 }
-
-#if WITH_EDITOR
-
-// Dev-only: make clip 0 track the currently selected population instance.
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinTrackSelectedInstance(
-	TEXT("cmd.ITwin_TrackSelectedInstance"),
-	TEXT("Track the selected instance."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	if (auto* TimelineActor = TWorldSingleton<AITwinTimelineActor>().Get(World))
-		TimelineActor->TrackSelectedInstance();
-})
-);
-
-// Dev-only: counterpart of cmd.ITwin_TrackSelectedInstance, to test the cleanup path.
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinUntrackInstance(
-	TEXT("cmd.ITwin_UntrackInstance"),
-	TEXT("Stop the first timeline clip's camera from tracking an instance."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	if (auto* TimelineActor = TWorldSingleton<AITwinTimelineActor>().Get(World))
-		TimelineActor->UntrackInstance();
-})
-);
-
-
-
-// Dev-only: third-person camera riding the first instance of the first path-animated population.
-// The offset is taken from the current view, so place yourself behind/inside the car first.
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinFollowAnimatedInstance(
-	TEXT("cmd.ITwin_FollowAnimatedInstance"),
-	TEXT("Make the first timeline clip's camera ride the first animated (path) instance. "
-		 "Optional arg: 0 to keep the current heading instead of turning with the vehicle."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	if (auto* TimelineActor = TWorldSingleton<AITwinTimelineActor>().Get(World))
-	{
-		// Default to true: a camera embedded in the car is the common third-person case.
-		const bool bFollowRotation = Args.Num() < 1 || Args[0] != TEXT("0");
-		TimelineActor->FollowAnimatedInstance(bFollowRotation);
-	}
-})
-);
-
-// Dev-only: "passenger" case - the camera rides the car but keeps looking at a static instance.
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinFollowAnimatedAndLookAt(
-	TEXT("cmd.ITwin_FollowAnimatedAndLookAt"),
-	TEXT("Ride the first animated (path) instance while looking at a static instance."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	if (auto* TimelineActor = TWorldSingleton<AITwinTimelineActor>().Get(World))
-	{
-		TimelineActor->FollowAnimatedInstance(/*bFollowRotation*/true);
-		TimelineActor->TrackSelectedInstance();
-	}
-})
-);
-
-// Dev-only: cockpit view - the camera sits inside the first animated instance and looks ahead,
-// instead of keeping the offset it had when follow was enabled.
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinDriveAnimatedInstance(
-	TEXT("cmd.ITwin_DriveAnimatedInstance"),
-	TEXT("Put the first timeline clip's camera inside the first animated (path) instance."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	if (auto* TimelineActor = TWorldSingleton<AITwinTimelineActor>().Get(World))
-		TimelineActor->DriveAnimatedInstance();
-})
-);
-
-// Dev-only: counterpart of the two commands above, to test the cleanup path.
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinUnfollowInstance(
-	TEXT("cmd.ITwin_UnfollowInstance"),
-	TEXT("Stop the first timeline clip's camera from following an instance."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	if (auto* TimelineActor = TWorldSingleton<AITwinTimelineActor>().Get(World))
-		TimelineActor->UnfollowInstance();
-})
-);
-
-#endif // WITH_EDITOR

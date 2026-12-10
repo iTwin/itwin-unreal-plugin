@@ -386,8 +386,7 @@ void FITwinIModelMaterialHandler::DetectCustomizedMaterials(AITwinIModel* OwnerI
 	int NumCustomMaterials = 0;
 	BeUtils::WLock Lock(GltfMatHelper->GetMutex());
 
-	// Initialize persistence at low level, if it has not yet been done (eg. when creating the iModel
-	// manually in Editor, and clicking LoadDecoration...).
+	// Initialize persistence at low level, if it has not yet been done.
 	auto const& MaterialPersistenceMngr = GetPersistenceManager();
 	if (MaterialPersistenceMngr
 		&& !GltfMatHelper->HasPersistenceInfo()
@@ -1170,6 +1169,7 @@ bool FITwinIModelMaterialHandler::LoadMaterialWithoutRetuning(
 	auto const& MatIOMngr = GetPersistenceManager();
 	if (!ensureMsgf(MatIOMngr, TEXT("no material persistence manager")))
 	{
+		BE_LOGE("ITwinMaterial", "LoadMaterialWithoutRetuning: no persistence manager");
 		return false;
 	}
 
@@ -1224,6 +1224,7 @@ bool FITwinIModelMaterialHandler::LoadMaterialWithoutRetuning(
 
 	if (!bValidMaterial)
 	{
+		BE_LOGE("ITwinMaterial", "LoadMaterialWithoutRetuning: cannot load properties for MaterialId: " << MaterialId);
 		return false;
 	}
 
@@ -1274,6 +1275,7 @@ bool FITwinIModelMaterialHandler::LoadMaterialWithoutRetuning(
 			/*bResolveLocalDiskTextures =*/ TexSource == ETextureSource::LocalDisk,
 			&Lock))
 		{
+			BE_LOGE("ITwinMaterial", "LoadMaterialWithoutRetuning: cannot resolve textures for MaterialId: " << MaterialId);
 			return false;
 		}
 	}
@@ -1296,12 +1298,15 @@ bool FITwinIModelMaterialHandler::LoadMaterialFromAssetFile(uint64_t MaterialId,
 	FITwinCustomMaterial* CustomMat = GetMutableCustomMaterials().Find(MaterialId);
 	if (!ensureMsgf(CustomMat, TEXT("unknown material ID")))
 	{
+		BE_LOGE("ITwinMaterial", "unknown material ID: " << MaterialId);
 		return false;
 	}
 
 	ITwinMaterial CurMaterial;
 	if (!GltfMatHelper->GetMaterialFullDefinition(MaterialId, CurMaterial))
 	{
+		BE_LOGE("ITwinMaterial", "LoadMaterialFromAssetFile: failed to get full definition for MaterialId: "
+			<< MaterialId);
 		return false;
 	}
 
@@ -1318,6 +1323,8 @@ bool FITwinIModelMaterialHandler::LoadMaterialFromAssetFile(uint64_t MaterialId,
 		if (!LoadMaterialWithoutRetuning(NewMaterial, MaterialId, MaterialAssetInfo, IModelId,
 										 Lock, Options))
 		{
+			BE_LOGE("ITwinMaterial", "LoadMaterialFromAssetFile: failed to load properties for MaterialId: "
+				<< MaterialId);
 			return false;
 		}
 	}
@@ -1604,6 +1611,11 @@ namespace ITwin
 				bValidMaterial = FITwinMaterialLibrary::LoadMaterialFromAssetPath(AssetInfo, NewMaterial,
 					NewTextures, NewTextureUsageMap, TexSource,
 					MaterialHandler->GetPersistenceManager());
+
+				if (!bValidMaterial)
+				{
+					BE_LOGE("ITwinMaterial", "Failed to load material from asset path: " << TCHAR_TO_UTF8(*AssetInfo));
+				}
 			}
 			else if constexpr (std::is_same_v<T, ITwin::FMaterialPtr>)
 			{
@@ -1618,6 +1630,7 @@ namespace ITwin
 
 		if (!bValidMaterial)
 		{
+			BE_LOGE("ITwinMaterial", "Failed to retrieve material to load on generic mesh");
 			return false;
 		}
 
@@ -1644,6 +1657,9 @@ namespace ITwin
 
 		if (!ensure(IsValid(pBaseMaterial)))
 		{
+			BE_LOGE("ITwinMaterial", "Failed to retrieve base material"
+				<< (bTranslucent ? " (translucent)" : "")
+				<< " for kind " << static_cast<int>(NewMaterial.kind));
 			return false;
 		}
 
@@ -1652,6 +1668,11 @@ namespace ITwin
 		if (ensure(pMaterial))
 		{
 			MeshComponent->SetMaterial(0, pMaterial);
+		}
+		else
+		{
+			BE_LOGE("ITwinMaterial", "Failed to assign base material to mesh");
+			return false;
 		}
 
 		// Now configure the material instance.

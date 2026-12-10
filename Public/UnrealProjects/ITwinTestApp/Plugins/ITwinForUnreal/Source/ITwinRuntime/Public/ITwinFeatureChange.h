@@ -60,5 +60,8 @@ struct ITWINRUNTIME_API FFeatureEventProperties{
 	UPROPERTY(BlueprintReadWrite, Category = "ITwin")
 	TArray<FFeatureEventProperty> Properties;
 
-	void AddProperty(const FString& key, const FString& value);
+	//! Adds a property (pair key, value).
+	void AddProperty(const FString& Key, const FString& Value);
+	//! Returns the value of the given property if it is defined. Else returns an empty string.
+	FString GetPropertyValue(const FString& Key) const;
 };

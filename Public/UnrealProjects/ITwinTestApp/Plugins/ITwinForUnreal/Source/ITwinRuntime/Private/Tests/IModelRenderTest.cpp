@@ -82,11 +82,30 @@ void FITwinFileBasedMockServer::SetRelativeCachedResponsesFolder(std::filesystem
 	}
 }
 
+void FITwinFileBasedMockServer::RedirectResponse(std::string const& RequestHash, std::string const& NewHash)
+{
+	std::filesystem::path const RedirectedResponsePath =
+		CachedResponsesFolder / NewHash / "response.json";
+	std::error_code ec;
+	if (!std::filesystem::exists(RedirectedResponsePath, ec))
+	{
+		BE_ISSUE("Redirected response file does not exist", RedirectedResponsePath.string());
+		return;
+	}
+	RedirectedResponses[RequestHash] = NewHash;
+}
+
 inline std::filesystem::path FITwinFileBasedMockServer::GetResponsePath(
 	const std::string& url,
 	const std::string& data) const
 {
-	return CachedResponsesFolder / AdvViz::SDK::RequestDump::GetRequestHash(url, data) / "response.json";
+	std::string RequestHash = AdvViz::SDK::RequestDump::GetRequestHash(url, data);
+	auto ItRedir = RedirectedResponses.find(RequestHash);
+	if (ItRedir != RedirectedResponses.end())
+	{
+		RequestHash = ItRedir->second;
+	}
+	return CachedResponsesFolder / RequestHash / "response.json";
 }
 
 
@@ -188,14 +207,16 @@ inline std::filesystem::path FITwinFileBasedMockServer::GetResponsePath(
 
 
 std::unique_ptr<FITwinFileBasedMockServer> GetITwinFileBasedMockServer(
-	std::filesystem::path const& InRelativeFolder, unsigned int DefaultPort /*= 8080*/)
+	std::filesystem::path const& InRelativeFolder,
+	std::string const& InServerShortName,
+	unsigned int DefaultPort /*= 8080*/)
 {
 	auto Server = std::unique_ptr<FITwinFileBasedMockServer>(
 		static_cast<FITwinFileBasedMockServer*>(httpmock::getFirstRunningMockServer<FITwinFileBasedMockServer>(DefaultPort).release()));
 	if (ensure(Server))
 	{
 		Server->SetRelativeCachedResponsesFolder(InRelativeFolder);
-		BE_LOGI("http", "Started (file-based) MockServer on port " << Server->getPort());
+		BE_LOGI("http", "Started (file-based) MockServer \"" << InServerShortName << "\" on port " << Server->getPort());
 	}
 	return Server;
 }
@@ -205,18 +226,19 @@ void FIModelTestHelper::FIModelLoadingResult::StopMockServer()
 {
 	if (MockServer)
 	{
-		BE_LOGI("http", "Stopping (file-based) MockServer on port " << MockServer->getPort());
+		BE_LOGI("http", "Stopping (file-based) MockServer \"" << ServerShortname << "\" on port " << MockServer->getPort());
 		MockServer.reset();
 	}
 }
 
 /*static*/ FIModelTestHelper::FIModelLoadingResult FIModelTestHelper::InitiateIModelLoading(UWorld* World,
-	FITwinExportInfo const& ExportInfo,
-	std::filesystem::path const& InRelativeCacheFolder,
-	FString const& SceneId,
+	FLoadingInput const& InLoadingInput,
 	FOptions const& Options /*= {}*/)
 {
+	FITwinExportInfo const& ExportInfo = InLoadingInput.IModelInfo;
+
 	FIModelLoadingResult Result;
+	Result.ServerShortname = InLoadingInput.ServerShortname;
 
 	ITwin::UnitTests::InitLogs();
 
@@ -256,7 +278,9 @@ void FIModelTestHelper::FIModelLoadingResult::StopMockServer()
 	});
 
 	static int NextMockServerPort = 8050;
-	auto MockServer = GetITwinFileBasedMockServer(InRelativeCacheFolder, NextMockServerPort);
+	auto MockServer = GetITwinFileBasedMockServer(InLoadingInput.RelativeCacheFolder,
+		InLoadingInput.ServerShortname,
+		NextMockServerPort);
 	if (MockServer)
 	{
 		// Avoid conflicting with other tests that may be running in parallel, by using a different port for
@@ -289,7 +313,7 @@ void FIModelTestHelper::FIModelLoadingResult::StopMockServer()
 		{
 			Result.DecoHelper->SetMockServerPort(MockServer->getPort());
 		}
-		Result.DecoHelper->SetLoadedSceneId(SceneId);
+		Result.DecoHelper->SetLoadedSceneId(InLoadingInput.SceneId);
 		Result.bShouldLoadScene = ITwin::ShouldLoadScene(ExportInfo.iTwinId, World);
 	}
 
@@ -299,7 +323,15 @@ void FIModelTestHelper::FIModelLoadingResult::StopMockServer()
 	{
 		IModel = World->SpawnActor<AITwinIModel>();
 		IModel->SetTestMode(MockServer->GetUrl());
-		IModel->DisableAutoRefresh();
+		if (Options.bAutoRefreshChangesets)
+		{
+			// Do not wait for too long before testing nex changeset.
+			IModel->SetAutoRefreshChangesetDelay(2.0f);
+		}
+		else
+		{
+			IModel->DisableAutoRefresh();
+		}
 
 		if (ExportInfo.Id.IsEmpty())
 		{
@@ -333,7 +365,11 @@ void FIModelTestHelper::FIModelLoadingResult::StopMockServer()
 //! Test is disabled due to random failures in "Publish" ADO pipeline.
 ITWIN_FUNCTIONAL_TEST_EX(IModelRender, false)
 {
-	FITwinExportInfo ExportInfo;
+	FIModelTestHelper::FLoadingInput LoadingInput;
+
+	LoadingInput.ServerShortname = "IModelRender";
+
+	FITwinExportInfo& ExportInfo = LoadingInput.IModelInfo;
 	ExportInfo.Id = TEXT("a4feb6ee-bb1c-40d3-8659-a1765b1d179d");
 	ExportInfo.iTwinId = TEXT("5e15184e-6d3c-43fd-ad04-e28b4b39485e");
 	ExportInfo.iModelId = TEXT("b53cebea-451f-4433-942f-eabda9c11d21");
@@ -341,17 +377,15 @@ ITWIN_FUNCTIONAL_TEST_EX(IModelRender, false)
 	ExportInfo.DisplayName = TEXT("Z");
 
 	// Use the default scene of this iTwin.
-	const FString SceneId = TEXT("b0814356-cbf0-4c4f-8f05-02a636cefa2d");
+	LoadingInput.SceneId = TEXT("b0814356-cbf0-4c4f-8f05-02a636cefa2d");
 
 	FString const RelativeCacheFolder = FString("FunctionalTests") / TestName;
+	LoadingInput.RelativeCacheFolder = std::filesystem::path(TCHAR_TO_UTF8(*RelativeCacheFolder));
 
 	FIModelTestHelper::FOptions Opts;
 	Opts.bEnableRendering = true;
 
-	auto IModelLoadingResult = FIModelTestHelper::InitiateIModelLoading(World, ExportInfo,
-		std::filesystem::path(*RelativeCacheFolder),
-		SceneId,
-		Opts);
+	auto IModelLoadingResult = FIModelTestHelper::InitiateIModelLoading(World, LoadingInput, Opts);
 
 	// Make sure we will wait for the decoration to be fully loaded (even though there is no decoration
 	// attached to the tested model, we must ensure the dummy access token is available for the whole

@@ -88,8 +88,6 @@ private:
 	EHttpResponseCodes::Type FirstFetchingErrorCode = EHttpResponseCodes::Ok;
 	double LastCheckTotalBindings = 0.;
 	size_t LastTotalBindingsFound = 0;
-	int SchedApiSession = -1;
-	static int s_NextSchedApiSession;
 	FString ITwinId, TargetedIModelId, ChangesetId; ///< Set in FITwinSchedulesImport::ResetConnection
 	/// "Unknown" also means "Not needed", because APIM hides this detail from us.
 	EITwinSchedulesGeneration SchedulesGeneration = EITwinSchedulesGeneration::Unknown;
@@ -140,7 +138,6 @@ public:
 				? ITwin_TestOverrides::BindingsRequestPagination
 				: InOwner.Owner->ScheduleQueriesBindingsPagination,
 			TEXT("ScheduleQueriesBindingsPagination")))
-		//, SchedApiSession(s_NextSchedApiSession++) <== (re-)init by each call to ResetConnection
 		, Schedule(InSchedule)
 		, IsThisValid(std::make_shared<std::atomic_bool>(true))
 	{
@@ -240,13 +237,8 @@ private:
 	//void DetermineTaskElements(...); <== blame here to retrieve method to query resource assignments
 	//void RequestResourceEntity3Ds(...); <== blame here to retrieve method to query resource entity3Ds
 
-	/// \param bCreateGroupFromResource3DEntities Actually untested, would be needed only if reusing
-	///		methods RequestResourceEntity3Ds & co. above (which retrieved the Element IDs assigned to a
-	///		task by querying the task resources and then the resource Entity3Ds), for testing purposes
-	void CreateRandomAppearanceProfile(FAnimationBinding& AnimationBinding, FLock& Lock,
-									   bool const bCreateGroupFromResource3DEntities = false);
-	std::pair<bool, FRequestsToCompletePartialSchedule> ReadAndParseScheduleJsonCacheInWorkerThread(FString CacheName,
-		FString JsonPath);
+	std::pair<bool, FRequestsToCompletePartialSchedule> ReadAndParseScheduleJsonCacheInWorkerThread(
+		FString CacheName, FString JsonPath);
 	void ComputeTimeRange()
 	{
 		auto& MainTimeline = UnitTesting ? UnitTesting->MainTimeline : SchedulesInternals().Timeline();
@@ -366,8 +358,6 @@ private:
 
 }; // class FITwinSchedulesImport::FImpl
 
-int FITwinSchedulesImport::FImpl::s_NextSchedApiSession = 0;
-
 void FITwinSchedulesImport::FImpl::SetScheduleTimeRangeIsKnown()
 {
 	if (!UnitTesting)
@@ -415,9 +405,7 @@ bool FITwinSchedulesImport::FImpl::OnFoundScheduleForTargetedIModel(FString cons
 
 	// Set up the cache folder for the next requests
 	if (UnitTesting // cache mandatory in TUs (and Owner->Owner is nullptr)
-		|| (!Owner->Owner->bDisableCaching
-			// superceded by the special simulation mode
-			&& Owner->Owner->DebugSimulateSessionQueries.IsEmpty()))
+		|| !Owner->Owner->bDisableCaching)
 	{
 		auto&& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 		// Older UE levels may have been saved without the Generation... Infer it from cache file or folder
@@ -1220,82 +1208,12 @@ void FITwinSchedulesImport::FImpl::RequestTask(ReusableJsonQueries::FStackingTok
 // are available - blame here to retrieve
 //void FITwinSchedulesImport::FImpl::RequestResourceEntity3Ds(...)
 
-namespace ITwin::Timeline
-{
-	float fProbaOfOpacityAnimation = 0.5f;
-}
-
-void FITwinSchedulesImport::FImpl::CreateRandomAppearanceProfile(FAnimationBinding& AnimationBinding,
-	FLock& Lock, bool const bCreateGroupFromResource3DEntities/*= false*/)
-{
-	using ITwin::Timeline::fProbaOfOpacityAnimation;
-	size_t Seed = std::hash<decltype(AnimationBinding.AnimatedEntities)>()(AnimationBinding.AnimatedEntities);
-	boost::hash_combine(Seed, GetTypeHash(AnimationBinding.TaskId));
-
-	float CrudeFloatRand = 0.f;
-	FVector const RandClr = FITwinMathExts::RandomFloatColorFromIndex(
-		Seed, fProbaOfOpacityAnimation > 0.f ? &CrudeFloatRand : nullptr);
-	constexpr bool bUseOriginalColorBeforeTask = true;
-	constexpr bool bUseOriginalColorAfterTask = false;
-	constexpr bool bUseGrowthSimulation = true;
-	bool const bTestOpacityAnimation =
-		(fProbaOfOpacityAnimation > 0.f) ? (fProbaOfOpacityAnimation >= CrudeFloatRand) : false;
-	if (bCreateGroupFromResource3DEntities)
-	{
-		size_t const Dummy = Schedule->AppearanceProfiles.size();
-		Schedule->KnownAppearanceProfiles[AnimationBinding.AppearanceProfileId] = Dummy;
-		AnimationBinding.AppearanceProfileInVec = Dummy;
-		Schedule->AppearanceProfiles.emplace_back();
-	}
-
-	auto& AppearanceProfile = Schedule->AppearanceProfiles[AnimationBinding.AppearanceProfileInVec];
-	AppearanceProfile = FAppearanceProfile{
-		TEXT("<DummyAppearanceProfileId>"),
-		EDeletedProp(false),
-		EProfileAction::Install,
-		FSimpleAppearance(
-			RandClr,
-			/* translucency at start*/bTestOpacityAnimation ? .1f : 1.f,
-			bUseOriginalColorBeforeTask,
-			!bTestOpacityAnimation // use original color / alpha?
-		),
-		FActiveAppearance{
-			FSimpleAppearance(
-				FMath::Lerp(RandClr, FVector::OneVector, 0.5),
-				bTestOpacityAnimation ? 0.25f : 1.f, // translucency at start / end of task
-				false, !bTestOpacityAnimation // use original color / alpha?
-			),
-			FVector(1, 1, 1), // custom growth dir
-			bTestOpacityAnimation ? 0.9f : 1.f, // finish alpha
-			bUseGrowthSimulation ? (EGrowthSimulationMode)(Seed % 8) : EGrowthSimulationMode::None,
-			true, true, // unimpl
-			false // invert growth
-		},
-		FSimpleAppearance{
-			0.5 * RandClr,
-			1.f, // translucency at start / end ('end' one unused tho...)
-			bUseOriginalColorAfterTask, true // use original color / alpha?
-		}
-	};
-	if (bCreateGroupFromResource3DEntities)
-	{
-		size_t const ElementsGroupInVec = Schedule->NumGroups();
-		AnimationBinding.AnimatedEntities = AnimationBinding.TaskId;//reuse as groupId
-		AnimationBinding.AppearanceProfileId = TEXT("<DummyAppearanceProfileId>");
-		AnimationBinding.GroupInVec = ElementsGroupInVec;
-	}
-	BE_LOGV("ITwin4DImp", "Random appearance profile used for " << TCHAR_TO_UTF8(*AnimationBinding.ToString()));
-}
+// removed - blame here: void FITwinSchedulesImport::FImpl::CreateRandomAppearanceProfile(..)
 
 void FITwinSchedulesImport::FImpl::RequestAppearanceProfile(
 	ReusableJsonQueries::FStackingToken const& Token, size_t const AnimIdx,
 	FLock& Lock)
 {
-	if (!UnitTesting && SchedulesComponent().bDebugWithRandomProfiles)
-	{
-		CreateRandomAppearanceProfile(Schedule->AnimationBindings[AnimIdx], Lock);
-		return;
-	}
 	Queries->StackRequest(Token, &Lock, ITwinHttp::EVerb::Get,
 		{ Schedule->Id, TEXT("appearance-profiles"),
 		  Schedule->AnimationBindings[AnimIdx].AppearanceProfileId },
@@ -1732,6 +1650,10 @@ void FITwinSchedulesImport::FImpl::ResetConnection(FString const& ITwinAkaProjec
 	FString const& IModelId, FString const& InChangesetId, FString const& CustomCacheDir,
 	EITwinSchedulesGeneration CustomScheduleGeneration /*= EITwinSchedulesGeneration::Unknown*/)
 {
+	BE_LOGI("ITwin4DImp", "(Re-)Setting schedule loader for iModel " << TCHAR_TO_UTF8(*IModelId) << " (changeset:"
+		<< TCHAR_TO_UTF8(*InChangesetId) << ") in iTwin " << TCHAR_TO_UTF8(*ITwinAkaProjectAkaContextId)
+		<< (CustomCacheDir.IsEmpty() ? "" : " (custom cache dir: ") << TCHAR_TO_UTF8(*CustomCacheDir)
+		<< (CustomCacheDir.IsEmpty() ? '.' : ')'));
 	{
 		FLock Lock(Mutex);
 		if (Schedule)
@@ -1742,7 +1664,6 @@ void FITwinSchedulesImport::FImpl::ResetConnection(FString const& ITwinAkaProjec
 		ensure((!Queries && ITwinId.IsEmpty() && TargetedIModelId.IsEmpty())
 			|| (ITwinAkaProjectAkaContextId == ITwinId && IModelId == TargetedIModelId));
 
-		SchedApiSession = s_NextSchedApiSession++;
 		LastCheckTotalBindings = 0.;
 		LastTotalBindingsFound = 0;
 		SchedulesGeneration = CustomScheduleGeneration;
@@ -1833,12 +1754,6 @@ void FITwinSchedulesImport::FImpl::ResetConnection(FString const& ITwinAkaProjec
 				return bRequestOK;
 			},
 			Mutex,
-			(!Owner->Owner || Owner->Owner->DebugRecordSessionQueries.IsEmpty()
-				|| !Owner->Owner->DebugSimulateSessionQueries.IsEmpty())
-			? nullptr : (*Owner->Owner->DebugRecordSessionQueries),
-			SchedApiSession,
-			(!Owner->Owner || Owner->Owner->DebugSimulateSessionQueries.IsEmpty())
-			? nullptr : (*Owner->Owner->DebugSimulateSessionQueries),
 			GetBearerToken,
 			std::bind(&FITwinSchedulesImport::FImpl::IsWaitingForBackgroundTasksAndCompletionInGT, this));
 
@@ -1988,9 +1903,8 @@ void FITwinSchedulesImport::FImpl::CreateIncrementalUpdateAndWrapUpBatches()
 						// directly from the raw structures saved above. Except for unit tests where the requests cache
 						// is part of the repo and of the test resources! (and also Owner->Owner is null)
 						if (bSaved && !UnitTesting)
-							// This is _not_ deleting the json we just saved only because it finds the requests cache
-							// subdir and stops there to delete it :/ Not ideal...
-							Owner->Owner->ClearCacheOnlyThis();
+							// Note: does nothing if iModel metadata queries still running (alas I don't remember why)
+							Owner->Owner->ClearCacheWithConfirmation(/*bRequestsCacheOnly ie not json:*/true);
 					}
 				}
 				Queries->EraseDroppableEntries();

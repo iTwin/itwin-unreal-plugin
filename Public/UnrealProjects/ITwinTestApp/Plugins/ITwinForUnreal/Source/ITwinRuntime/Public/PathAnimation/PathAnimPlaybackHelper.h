@@ -59,6 +59,27 @@ public:
 	 *  (e.g. from several Mass worker threads animating sections of one articulated vehicle). */
 	FTransform ComputeTransformAtTime(float TimelineTime, const PathAnimPlaybackSettings& Settings) const;
 
+	/** Side-effect-free pose of one point of an extended object (e.g. a section, axle or coupling of an
+	 *  articulated vehicle) whose reference point is at ReferenceTimelineTime, while the point itself is at
+	 *  TimelineTime (same time base as ComputeTransformAtTime). Unlike evaluating each point on its own:
+	 *  - the repeat cycle (loop/ping-pong lap) is the reference's one, so the object never spans a lap
+	 *    boundary (front part already wrapped to the start, rear part still at the end);
+	 *  - points before the start or after the end of that cycle are extrapolated linearly along the path
+	 *    start/end tangent at SpeedCmPerSec (rotation = that endpoint's), instead of being clamped;
+	 *  - while the reference is waiting at the start (delay) or, without repeat, is stopped at the end,
+	 *    the whole object waits rigidly with its reference there.
+	 *  When TimelineTime == ReferenceTimelineTime and the point lies on the path, this equals ComputeTransformAtTime. */
+	FTransform ComputeTransformAtTimeForObject(float TimelineTime, float ReferenceTimelineTime, float SpeedCmPerSec,
+		const PathAnimPlaybackSettings& Settings) const;
+
+	/** Side-effect-free progress of the instance along its lane at the given timeline time (same time base as
+	 *  ComputeTransformAtTime), expressed as the baked animation time in [0, total time] in the direction of
+	 *  travel of the lane: repeat mode and speed variation are taken into account, and the value is mirrored
+	 *  on the backward laps of a ping-pong. Larger values are further from the start of the lane, so it can
+	 *  be used to sort the instances of a lane. Returns 0 when the instance has not started yet (delay) or
+	 *  when the key frames are not ready. */
+	float ComputeLaneProgressAtTime(float TimelineTime, const PathAnimPlaybackSettings& Settings) const;
+
 	void SetKeyFrames(UBakedAnimKeyFrames* keyFramesPtr);
 	void SetStartTransform(FTransform StartTransform);
 
@@ -76,6 +97,14 @@ public:
 
 protected:
 	FTransform EvaluateAtCurTime(float curTime, const PathAnimPlaybackSettings& Settings) const;
+	// Reduces a time already offset by startTime_ and delay to one cycle ([0, duration]), taking the repeat mode
+	// into account. bOutReverse tells whether the direction of travel is reversed (lane direction, flipped on
+	// the backward laps of a ping-pong).
+	float ComputeCycleAnimTime(float curTime, const PathAnimPlaybackSettings& Settings, bool& bOutReverse) const;
+	// Modulates a time within one cycle with the speed variation of the object, if any.
+	float ModulateTimeWithSpeedVariation(float animTime) const;
+	// Evaluates at a time already reduced to one cycle ([0, duration]), applying speed variation.
+	FTransform EvaluateInCycle(float animTime, bool bReverse, const PathAnimPlaybackSettings& Settings) const;
 
 	FTransform initTransform_;
 	FTransform lastTransform_;

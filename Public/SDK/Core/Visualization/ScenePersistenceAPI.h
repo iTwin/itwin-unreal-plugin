@@ -160,6 +160,7 @@ MODULE_EXPORT namespace AdvViz::SDK
 		static void SetCameraHandedness(double value);
 		static double GetCameraHandedness();
 		static bool IsCameraHandednessInitialized();
+		static void ResetCameraHandedness();
 
 		//! Rebuilds the camera placements of all links that were loaded from a View3d
 		//! carrying only up/direction/position (identity or absent ecefTransform).

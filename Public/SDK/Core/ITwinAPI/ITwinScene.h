@@ -70,6 +70,8 @@ MODULE_EXPORT namespace AdvViz::SDK
 	{
 		bool displayGoogleTiles = true;
 		double qualityGoogleTiles = 0.30;
+
+		//! optional geo-location, as a triplet { latitude, longitude, height } in degrees and meters.
 		std::optional < std::array<double, 3> > geoLocation;
 
 		bool operator==(const ITwinSceneSettings& other) const

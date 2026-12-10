@@ -33,9 +33,6 @@
 namespace ITwin
 {
 	extern void LoadIModelDecorationMaterials(AITwinIModel& IModel, UWorld* World);
-
-	extern void LoadScene(FString const& ITwinID, UWorld* World);
-	extern void SaveScene(FString const& ITwinID, UWorld const* World);
 }
 
 
@@ -132,8 +129,7 @@ public:
 	enum class EOperationUponAuth : uint8
 	{
 		None,
-		Update,
-		LoadDecoration
+		Update
 	};
 	EOperationUponAuth PendingOperation = EOperationUponAuth::None;
 	TMap<FString, FString> IModelIdToLoadableLayerNameMap;
@@ -153,20 +149,21 @@ AITwinDigitalTwinManager::FImpl::FImpl(AITwinDigitalTwinManager& InOwner)
 	{
 		// If the loaded iTwin does have a geo-location, it should be used as default one.
 		TWeakObjectPtr<AITwinDigitalTwinManager> OwnerPtr(&InOwner);
-		FITwinGeolocation::GetDefaultGeoRefFct = [OwnerPtr, this](bool& bRequestInProgress, bool& bHasRelevantElevation)
+		FITwinGeolocation::GetDefaultGeoRefFct = [OwnerPtr, this](bool& bRequestInProgress)
+			-> FITwinCartographicLocation
 		{
 			bRequestInProgress = false;
-			// The iTwin geo-location does not provide with elevation. This will have to be evaluated through
-			// another mean (using Google elevation api).
-			bHasRelevantElevation = false;
-			FVector VLongLat(0., 0., 0.);
+			FITwinCartographicLocation Location;
 			if (OwnerPtr.IsValid())
 			{
 				BeUtils::RLock RLock(ITwinInfoMutex);
 				bRequestInProgress = ITwinInfoRequestStatus == EITwinRequestStatus::InProgress;
 				if (GeolocInfo)
 				{
-					VLongLat = FVector(GeolocInfo->longitude, GeolocInfo->latitude, 0.0f);
+					Location.Latitude = GeolocInfo->latitude;
+					Location.Longitude = GeolocInfo->longitude;
+					// The iTwin geo-location does not provide with elevation. This will have to be
+					// evaluated through another mean (using Google elevation api).
 				}
 				// Only log iTwin geo-ref result once per iTwin.
 				if (ITwinInfoRequestStatus == EITwinRequestStatus::Done
@@ -183,7 +180,7 @@ AITwinDigitalTwinManager::FImpl::FImpl(AITwinDigitalTwinManager& InOwner)
 					bHasLoggedGeolocInfo = true;
 				}
 			}
-			return VLongLat;
+			return Location;
 		};
 	}
 }
@@ -243,7 +240,12 @@ namespace
 
 void AITwinDigitalTwinManager::FImpl::HandleGeolocation(AActor* LoadedObject, EITwinModelType ModelType, const FString& LayerId)
 {
-	auto&& Geoloc = FITwinGeolocation::Get(*Owner.GetWorld());
+	UWorld* World = Owner.GetWorld();
+	if (!ensure(World))
+	{
+		return;
+	}
+	auto&& Geoloc = FITwinGeolocation::Get(*World);
 	// Note: we can't rely on Geoloc->GeoReference->GetOriginPlacement being still TrueOrigin, because the
 	// Google 3D Tileset has actually set it to CartographicOrigin with the default (Exton's) long/lat, right
 	// from the start (see AMainLevelScript::OnWorldBeginPlay), but the first /other/ geolocated tileset
@@ -303,14 +305,13 @@ void AITwinDigitalTwinManager::FImpl::HandleGeolocation(AActor* LoadedObject, EI
 			auto const ss = DecoHelper->GetSceneSettings();
 			if (ss.geoLocation.has_value())
 			{
-				Geoloc->GeoReference->SetOriginPlacement(EOriginPlacement::CartographicOrigin);
-				Geoloc->GeoReference->SetOriginLatitude((*ss.geoLocation)[0]);
-				Geoloc->GeoReference->SetOriginLongitude((*ss.geoLocation)[1]);
-				Geoloc->GeoReference->SetOriginHeight((*ss.geoLocation)[2]);
+				Geoloc->SetCartographicLocation(*World,
+					FITwinCartographicLocation{
+						.Latitude = (*ss.geoLocation)[0],
+						.Longitude = (*ss.geoLocation)[1],
+						.Height = (*ss.geoLocation)[2]
+					});
 				OnGeoLocationSet(true);
-				FVector latLongHeight((*ss.geoLocation)[0], (*ss.geoLocation)[1], (*ss.geoLocation)[2]);
-				// update decoration geo-reference transform
-				DecoHelper->SetDecoGeoreference(latLongHeight);
 			}
 		}
 		if (!bGeoLocationSet && Geoloc->bNeedElevationEvaluation)
@@ -330,7 +331,7 @@ void AITwinDigitalTwinManager::FImpl::HandleGeolocation(AActor* LoadedObject, EI
 		// it is important to save the geo-location so that the scene is not totally messed up in the future,
 		// in case one of the models or the itwin has a modification of its geo-location:
 		AITwinGoogle3DTilesController* GoogleTilesController = AITwinGoogle3DTilesController::GetInstance(
-			Owner.GetWorld());
+			World);
 		if (GoogleTilesController
 			&& GoogleTilesController->HasValidGoogleTileset()
 			&& GoogleTilesController->DisplayGoogleTiles().value_or(false))
@@ -338,6 +339,16 @@ void AITwinDigitalTwinManager::FImpl::HandleGeolocation(AActor* LoadedObject, EI
 			GoogleTilesController->UpdateAfterGeoLocSet(true);
 			GoogleTilesController->Save();
 			OnGeoRefSaved(*Geoloc->GeoReference);
+
+			// Update decoration geo-reference transform accordingly.
+			// Important for consistency when reloading a scene saved for a non-geolocated itwin.
+			// ADO#2206547
+			Geoloc->SetCartographicLocation(*World,
+				FITwinCartographicLocation{
+					.Latitude = LastLatLongHeightSaved[0],
+					.Longitude = LastLatLongHeightSaved[1],
+					.Height = LastLatLongHeightSaved[2]
+				});
 		}
 	}
 }
@@ -383,9 +394,10 @@ void AITwinDigitalTwinManager::FImpl::RequestGeoLocElevationIfNeeded(bool bFromI
 			this, ThisOwner = TWeakObjectPtr<AITwinDigitalTwinManager>(&Owner)]
 			(std::optional<double> const& elevationOpt)
 		{
-			if (ThisOwner.IsValid() && elevationOpt)
+			UWorld* World = ThisOwner.IsValid() ? ThisOwner->GetWorld() : nullptr;
+			if (World && elevationOpt)
 			{
-				auto&& Geoloc = FITwinGeolocation::Get(*ThisOwner->GetWorld());
+				auto&& Geoloc = FITwinGeolocation::Get(*World);
 				// Before changing the elevation, check that the coordinates used for this request still
 				// match the current ones (the geo-reference could have been imposed by an iModel after we
 				// started the request...)
@@ -394,15 +406,13 @@ void AITwinDigitalTwinManager::FImpl::RequestGeoLocElevationIfNeeded(bool bFromI
 					&& fabs(Geolocation.latitude - Geoloc->GeoReference->GetOriginLatitude()) < 1e-8
 					&& fabs(Geolocation.longitude - Geoloc->GeoReference->GetOriginLongitude()) < 1e-8)
 				{
-					Geoloc->GeoReference->SetOriginHeight(*elevationOpt);
-					Geoloc->bNeedElevationEvaluation = false;
+					Geoloc->SetCartographicLocation(*World,
+						FITwinCartographicLocation{
+							.Latitude = Geolocation.latitude,
+							.Longitude = Geolocation.longitude,
+							.Height = *elevationOpt
+						});
 					OnGeoLocationSet(bFromITwinInfo, /*bFromElevationRequest*/true);
-
-					const FVector latLongHeight(Geolocation.latitude, Geolocation.longitude, *elevationOpt);
-					// update decoration geo-reference transform
-					AITwinDecorationHelper* DecoHelper = FindDecorationHelper();
-					if (DecoHelper)
-						DecoHelper->SetDecoGeoreference(latLongHeight);
 				}
 			}
 		});
@@ -537,9 +547,6 @@ void AITwinDigitalTwinManager::UpdateOnSuccessfulAuthorization()
 		{
 			RequestData();
 		}
-		break;
-	case FImpl::EOperationUponAuth::LoadDecoration:
-		LoadDecoration();
 		break;
 	case FImpl::EOperationUponAuth::None:
 		break;
@@ -1337,34 +1344,6 @@ void AITwinDigitalTwinManager::SetAutoLoadAllComponents(bool bInAutoLoadAllCompo
 		for (auto const& [StringId, _] : RealityDataMap)
 			LoadComponent(StringId, EITwinLoadContext::Single);
 	}
-}
-
-void AITwinDigitalTwinManager::LoadDecoration()
-{
-	if (ITwinId.IsEmpty())
-	{
-		BE_LOGE("ITwinAPI", "ITwinID is required to load decoration");
-		return;
-	}
-
-	if (Impl->PendingOperation != FImpl::EOperationUponAuth::None)
-	{
-		BE_LOGW("ITwinAPI", "An update operation is already pending - cannot stack updates");
-		return;
-	}
-
-	// If no access token has been retrieved yet, make sure we request one.
-	if (CheckAuthorizationStatus() != AdvViz::SDK::EITwinAuthStatus::Success)
-	{
-		Impl->PendingOperation = FImpl::EOperationUponAuth::LoadDecoration;
-		return;
-	}
-	ITwin::LoadScene(ITwinId, GetWorld());
-}
-
-void AITwinDigitalTwinManager::SaveDecoration()
-{
-	ITwin::SaveScene(ITwinId, GetWorld());
 }
 
 #if WITH_EDITOR

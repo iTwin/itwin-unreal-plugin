@@ -8,9 +8,12 @@
 
 #include <Population/ITwinPopulationTool.h>
 
+#include <Callouts/ITwinCallout.h>
 #include <Decoration/ITwinDecorationHelper.h>
 #include <Helpers/ITwinBrushHelper.h>
 #include <Helpers/ITwinTracingHelper.h>
+#include <Helpers/ITwinTransform2DGizmoUtils.h>
+#include <Helpers/ITwinTransform2DGizmoWidget.h>
 #include <ITwinGoogle3DTileset.h>
 #include <ITwinRealityData.h>
 #include <ITwinTilesetAccess.h>
@@ -18,6 +21,7 @@
 #include <ITwinFeatureChange.h>
 #include <Population/ITwinPopulation.h>
 #include <Population/ITwinPopulation.inl>
+#include <Population/ITwinPopulationGizmoUtils.h>
 #include <Population/ITwinPopulationHelper.h>
 #include <Spline/ITwinSplineGeometry.h>
 #include <Spline/ITwinSplineHelper.h>
@@ -33,6 +37,7 @@
 #include <Engine/GameViewportClient.h>
 #include <Engine/StaticMesh.h>
 #include <Engine/StaticMeshActor.h>
+#include <Framework/Application/SlateApplication.h>
 #include <GameFramework/Pawn.h>
 #include <GameFramework/PlayerController.h>
 #include <Kismet/GameplayStatics.h>
@@ -57,8 +62,44 @@
 #	include "SDK/Core/Tools/Log.h"
 #include <Compil/AfterNonUnrealIncludes.h>
 
+namespace ITwin::PopulationGizmo
+{
+	TOptional<double> GetBoundsGizmoTopOffset(const FBox& Bounds, const FTransform& Transform, const FVector& Anchor)
+	{
+		if (!Bounds.IsValid)
+			return {};
+		return Bounds.TransformBy(Transform).Max.Z - Anchor.Z;
+	}
+
+	double GetBoundsGizmoRadius(const FBox& Bounds, const FTransform& Transform, const FVector& Anchor)
+	{
+		if (!Bounds.IsValid)
+			return 0.;
+		double RadiusSquared = 0.;
+		for (int32 CornerIndex = 0; CornerIndex < 8; ++CornerIndex)
+		{
+			const FVector Corner(
+				(CornerIndex & 1) ? Bounds.Max.X : Bounds.Min.X,
+				(CornerIndex & 2) ? Bounds.Max.Y : Bounds.Min.Y,
+				(CornerIndex & 4) ? Bounds.Max.Z : Bounds.Min.Z);
+			const FVector Offset = Transform.TransformPosition(Corner) - Anchor;
+			RadiusSquared = FMath::Max(RadiusSquared, Offset.X * Offset.X + Offset.Y * Offset.Y);
+		}
+		return FMath::Sqrt(RadiusSquared);
+	}
+
+	double GetPlacementRotationDelta(const FVector2D& CursorDelta)
+	{
+		return CursorDelta.SizeSquared() > 9. ? -FMath::DegreesToRadians(CursorDelta.X) : 0.;
+	}
+}
+
 namespace
 {
+	using ITwin::PopulationGizmo::GetBoundsGizmoTopOffset;
+	using ITwin::PopulationGizmo::GetBoundsGizmoRadius;
+	using ITwin::PopulationGizmo::GetPlacementRotationDelta;
+
 	EITwinPopulationType GetPopulationTypeFromSplineUsage(EITwinSplineUsage SplineUsage)
 	{
 		switch (SplineUsage)
@@ -72,7 +113,12 @@ namespace
 			return EITwinPopulationType::Count;
 		}
 	}
-}
+
+	bool IsPartOfPopulationGroups(const AITwinPopulation *Population)
+	{
+		return Population && !Population->IsClippingPrimitive();
+	}
+} // namespace
 
 namespace ITwin
 {
@@ -96,18 +142,6 @@ namespace ITwin
 			if ((*ItwRealDataIter)->GetTileset())
 			{
 				Out3DMapTilesets.Push((*ItwRealDataIter)->GetMutableTileset());
-			}
-		}
-	}
-
-	void AppendSplineHelpers(TArray<const AActor*>& OutActors, const UWorld* World,
-		std::optional<EITwinSplineUsage> const& RestrictToUsage = std::nullopt)
-	{
-		for (TActorIterator<AITwinSplineHelper> SplineIter(World); SplineIter; ++SplineIter)
-		{
-			if (!RestrictToUsage.has_value() || RestrictToUsage.value() == (*SplineIter)->GetUsage())
-			{
-				OutActors.Push(*SplineIter);
 			}
 		}
 	}
@@ -271,6 +305,9 @@ public:
 	EPopulationToolMode toolMode = EPopulationToolMode::Select;
 	ETransformationMode transformationMode = ETransformationMode::Move;
 
+	// In interactive creation mode, avoid interference with the forms/annotations markers.
+	TOptional<AITwinCallout::FInteractionDisablerScope> CalloutInteractionDisabler;
+
 	inline const UITwinPopulationHelper* GetPopulationInfo(FPopulationIdentifier PopHandle) const;
 	inline UITwinPopulationHelper* GetMutablePopulationInfo(FPopulationIdentifier PopHandle);
 
@@ -342,6 +379,7 @@ public:
 		FQuat::FReal AngleZ = 0.;
 		FVector::FReal ScaleVariation = 0.;
 		bool bChanged = true;
+		bool bHasPlacementRotation = false;
 	};
 	std::array<FSavedTransformInfo, static_cast<size_t>(EITwinInstantiatedObjectType::Count)> SavedTransformsByType;
 
@@ -359,6 +397,11 @@ public:
 
 	// Interactive placement mode
 	bool bInteractivePlacement = false;
+	bool bRotatingPlacement = false;
+	TWeakObjectPtr<UITwinTransform2DGizmoWidget> PlacementRotationGizmo;
+	FVector2D PlacementRotationStartCursor = FVector2D::ZeroVector;
+	FTransform PlacementRotationStartTransform;
+	FQuat::FReal PlacementRotationStartAngle = 0.;
 	enum class EInteractivePlacementState
 	{
 		None,
@@ -490,6 +533,9 @@ public:
 
 	void RestrictPickingOnClippingPrimitives(bool bInRestrictPickingOnClipping = true);
 	bool ShowOnlyTranslationZGizmo() const;
+	bool ShowOnlyTranslationXYGizmo() const;
+	bool Uses2DGizmo() const;
+	FQuat GetGizmo2DAxesRotation() const;
 
 	AITwinPopulation* PreLoadPopulation(const FString& AssetPath, AdvViz::SDK::RefID targetGroupId);
 	TArray<FString> GetAssetLoadingErrors(const FString& AssetPath, bool bAssetShouldExist) const;
@@ -497,7 +543,16 @@ public:
 	void SetUsedOnCutout(bool bForCutout);
 	void SetInstanceTransformProxy(IITwinPopulationInstanceTransformProxyPtr InTransformProxy);
 
-	void UpdateGroupId(AITwinSplineHelper const* CurSpline);
+	// Change target group for the selected instance. Currently used in single placement mode when user
+	// changes the target group before finalizing instance placement.
+	void ChangeSelectedInstanceGroupId(const AdvViz::SDK::RefID& OldGroupId, const AdvViz::SDK::RefID& NewGroupId);
+	// Reset current target group to default one. If current group is user custom group, and bOverwriteCustom is false,
+	// keep target group unchanged. Currently used to reset group id after spline-based population.
+	void ResetCurrentPopulationGroupId(bool bOverwriteCustom = false);
+	// Set current target group.
+	void SetCurrentPopulationGroupId(const AdvViz::SDK::RefID& groupId);
+
+	AdvViz::SDK::RefID GetInstanceGroupIdForSpline(AITwinSplineHelper const* Spline);
 
 	FString GetTransformationName();
 
@@ -568,6 +623,9 @@ public:
 		glm::dvec3 AverageInstanceDims = glm::dvec3(0.0);
 		double BoundsMaxZ = 0.;
 		std::vector<glm::dvec3> Positions; // output of the worker thread
+		TArray<FHitResult> Impacts;
+		bool bHeightQueryStarted = false;
+		bool bHeightsReady = false;
 		std::atomic<bool> bDone = false;
 		std::atomic<bool> bCancelled = false;
 	};
@@ -579,6 +637,7 @@ public:
 	std::map<AdvViz::SDK::RefID, FSplinePopulationState> SplinePopulationStates;
 
 	bool StartSplinePopulationJob(AITwinSplineHelper const& TargetSpline, FSplinePopulationState& State);
+	void QuerySplinePopulationHeights(std::shared_ptr<FSplinePopulationJob> const& Job);
 	void ApplySplinePopulationJob(FSplinePopulationJob& Job);
 	void TickSplinePopulationJobs();
 	void CancelSplinePopulationJobs(AdvViz::SDK::RefID const* SplineId = nullptr);
@@ -803,16 +862,38 @@ void AITwinPopulationTool::FImpl::DeleteSelectedInstance()
 
 		// If last item has been deleted from a custom group, we need
 		// to remove this group from the population panel group list.
-		if (instanceGroupId.IsValid() && owner.IsCustomPopulationGroup(instanceGroupId))
+		if (instanceGroupId.IsValid() && owner.IsCustomOrDefaultPopulationGroup(instanceGroupId))
 			owner.PopulationListModifiedEvent.Broadcast();
 	}
 }
 
 bool AITwinPopulationTool::FImpl::ShowOnlyTranslationZGizmo() const
 {
-	// Cut-out plane can only be moved along Z axis.
+	// Cut-out plane can only be translated along its normal (the gizmo Z axis, see
+	// GetGizmo2DAxesRotation).
 	return selectedPopulation
 		&& selectedPopulation->GetObjectType() == EITwinInstantiatedObjectType::ClippingPlane;
+}
+
+FQuat AITwinPopulationTool::FImpl::GetGizmo2DAxesRotation() const
+{
+	// The cut-out plane's 2D gizmo operates in plane-local space, like the 3D gizmo: the vertical
+	// arrow translates along the plane normal (the local Z axis, see GetPlaneEquationFromTransform)
+	// and the crossed rotation arcs rotate around the two in-plane tangent axes (local X and Y).
+	// Other selections keep the default world-aligned gizmo axes.
+	if (ShowOnlyTranslationZGizmo())
+	{
+		return GetSelectionTransform().GetRotation();
+	}
+	return FQuat::Identity;
+}
+
+bool AITwinPopulationTool::FImpl::Uses2DGizmo() const
+{
+	// All population selections use the 2D gizmo, including cut-out primitives: the cut-out box
+	// uses the standard arrows/arc/scale frame, while the cut-out plane gets a vertical arrow and
+	// dedicated crossed rotation arcs (see EITwinGizmo2DHorizontalMode::RotateXY).
+	return selectedPopulation != nullptr;
 }
 
 bool AITwinPopulationTool::FImpl::IsPopulationModeActivated() const
@@ -959,6 +1040,7 @@ void AITwinPopulationTool::FImpl::SetSelectionTransform(const FTransform& Transf
 			auto& SavedTransform = SavedTransformsByType[static_cast<size_t>(selectedPopulation->GetObjectType())];
 			SavedTransform.Transform = Transform;
 			SavedTransform.bChanged = true;
+			SavedTransform.bHasPlacementRotation = false;
 		}
 	}
 }
@@ -1250,10 +1332,33 @@ AITwinPopulationTool::FImpl::FScopedInstanceSelection::~FScopedInstanceSelection
 
 void AITwinPopulationTool::FImpl::SetInteractivePlacement(bool bInInteractivePlacement)
 {
+	if (!bInInteractivePlacement && bRotatingPlacement)
+	{
+		bRotatingPlacement = false;
+		if (APlayerController* PlayerController = owner.GetWorld()->GetFirstPlayerController())
+			PlayerController->SetIgnoreLookInput(false);
+		if (UITwinTransform2DGizmoWidget* Gizmo = PlacementRotationGizmo.Get())
+			Gizmo->Hide();
+		PlacementRotationGizmo.Reset();
+	}
 	bInteractivePlacement = bInInteractivePlacement;
 	if (!bInteractivePlacement)
 	{
 		InteractivePlacementState = EInteractivePlacementState::None;
+	}
+
+	// Manage callout interaction state.
+	if (bInteractivePlacement)
+	{
+		// During interactive placement, disable interactions with callouts.
+		if (!CalloutInteractionDisabler.IsSet())
+		{
+			CalloutInteractionDisabler.Emplace(owner.GetWorld());
+		}
+	}
+	else
+	{
+		CalloutInteractionDisabler.Reset();
 	}
 }
 
@@ -1277,7 +1382,7 @@ bool AITwinPopulationTool::FImpl::StartInteractiveCreation()
 	// Reset group ID to static instances group, in case it was left pointing to a spline group
 	// after creating a spline population (area/path). Without this, the previewed instance would
 	// be created in the spline group and marked as a spline population, making it unselectable.
-	UpdateGroupId(nullptr);
+	ResetCurrentPopulationGroupId();
 	if (!AddSingleInstanceAtViewCenter(true))
 	{
 		return false;
@@ -1352,7 +1457,7 @@ void AITwinPopulationTool::FImpl::FinalizeInteractiveCreation(const FHitResult* 
 
 	// If the item has been added to a previously empty custom group, we need
 	// to add this group to the population panel group list.
-	if (instanceGroupId.IsValid() && owner.IsCustomPopulationGroup(instanceGroupId))
+	if (instanceGroupId.IsValid() && owner.IsCustomOrDefaultPopulationGroup(instanceGroupId))
 		owner.PopulationListModifiedEvent.Broadcast();
 
 	// Track Amplitude event
@@ -1409,6 +1514,8 @@ void AITwinPopulationTool::FImpl::SetPreviewPlacedObject(bool bPreview)
 
 bool AITwinPopulationTool::FImpl::DoMouseClickAction()
 {
+	if (bRotatingPlacement)
+		return true;
 	if (IsBrushModeActivated())
 	{
 		// Start brushing.
@@ -1478,8 +1585,53 @@ bool AITwinPopulationTool::FImpl::DoMouseClickAction()
 
 	if (bFinalizingInteractivePlacement)
 	{
-		// Finalize the instance being moved interactively.
-		FinalizeInteractiveCreation(&hitResult, /*bTriggeredFromITS*/false);
+		if (bPreviewPlacedObject && FSlateApplication::IsInitialized()
+			&& FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton))
+		{
+			FTransform Transform;
+			if (ComputeTransformFromHitResult(hitResult, Transform, selectedPopulation))
+			{
+				selectedPopulation->SetInstanceTransformUEOnly(selectedInstanceIndex,
+					selectedPopulation->GetBaseTransform() * Transform);
+				LastHitActor_InteractivePlacement = hitActor;
+			}
+			bRotatingPlacement = true;
+			PlacementRotationStartCursor = FSlateApplication::Get().GetCursorPos();
+			PlacementRotationStartTransform = selectedPopulation->GetInstanceTransform(selectedInstanceIndex);
+			PlacementRotationStartAngle = SavedTransformsByType[
+				static_cast<size_t>(selectedPopulation->GetObjectType())].AngleZ;
+			if (APlayerController* PlayerController = owner.GetWorld()->GetFirstPlayerController())
+				PlayerController->SetIgnoreLookInput(true);
+			if (owner.Uses2DGizmo() && !owner.ShowOnlyTranslationZGizmo())
+			{
+				// NB: the placement arc is skipped for the cut-out plane (ShowOnlyTranslationZGizmo),
+				// whose rotation around the vertical axis is meaningless.
+				if (UITwinTransform2DGizmoWidget* Gizmo = UITwinTransform2DGizmoWidget::Get(owner.GetWorld()))
+				{
+					PlacementRotationGizmo = Gizmo;
+					TWeakObjectPtr<AITwinPopulationTool> WeakTool(&owner);
+					Gizmo->Show([WeakTool](FVector& OutLocation)
+					{
+						if (!WeakTool.IsValid() || !WeakTool->HasSelection() || !WeakTool->Uses2DGizmo())
+							return false;
+						OutLocation = WeakTool->GetSelectionTransform().GetLocation();
+						return true;
+					}, EITwinGizmo2DHorizontalMode::RotateZ, false, owner.GetGizmo2DSizeFactor(),
+						[WeakTool]() { return WeakTool.IsValid() ? WeakTool->GetSelectedInstanceGizmoRadius() : 0.; });
+					Gizmo->SetExternallyHighlighted(true);
+				}
+			}
+		}
+		else
+		{
+			if (bPreviewPlacedObject)
+			{
+				auto& SavedTransform = SavedTransformsByType[static_cast<size_t>(selectedPopulation->GetObjectType())];
+				SavedTransform.bHasPlacementRotation = true;
+				SavedTransform.bChanged = false;
+			}
+			FinalizeInteractiveCreation(&hitResult, /*bTriggeredFromITS*/false);
+		}
 	}
 	else
 	{
@@ -1548,6 +1700,33 @@ void AITwinPopulationTool::FImpl::Tick(float DeltaTime)
 
 	if (!enabled)
 		return;
+	if (bRotatingPlacement)
+	{
+		if (!HasSelectedInstance())
+		{
+			SetInteractivePlacement(false);
+			return;
+		}
+		double DeltaAngle = 0.;
+		if (FSlateApplication::IsInitialized())
+		{
+			const FVector2D CursorDelta = FSlateApplication::Get().GetCursorPos() - PlacementRotationStartCursor;
+			DeltaAngle = GetPlacementRotationDelta(CursorDelta);
+			FTransform Transform = PlacementRotationStartTransform;
+			Transform.SetRotation(FQuat(FVector::ZAxisVector, DeltaAngle) * Transform.GetRotation());
+			selectedPopulation->SetInstanceTransformUEOnly(selectedInstanceIndex, Transform);
+		}
+		if (!FSlateApplication::IsInitialized()
+			|| !FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton))
+		{
+			auto& SavedTransform = SavedTransformsByType[static_cast<size_t>(selectedPopulation->GetObjectType())];
+			SavedTransform.AngleZ = PlacementRotationStartAngle + DeltaAngle;
+			SavedTransform.bHasPlacementRotation = true;
+			SavedTransform.bChanged = false;
+			FinalizeInteractiveCreation(nullptr, /*bTriggeredFromITS*/false);
+		}
+		return;
+	}
 	if (IsBrushModeActivated())
 	{
 		// Place the brush sphere.
@@ -1568,7 +1747,7 @@ void AITwinPopulationTool::FImpl::Tick(float DeltaTime)
 		// Add/remove instances in the brush zone.
 		if (hitResult.GetActor() && IsBrushing())
 		{
-			UpdateGroupId(nullptr);
+			ResetCurrentPopulationGroupId();
 			auto const& EditedPopulationsActors = GetEditedPopulations();
 			if (!EditedPopulationsActors.empty() && toolMode == EPopulationToolMode::InstantiateN)
 			{
@@ -1634,7 +1813,7 @@ void AITwinPopulationTool::FImpl::Tick(float DeltaTime)
 
 						// If last items have been removed from a custom group, we need
 						// to remove this group from the population panel group list.
-						if (instanceGroupId.IsValid() && owner.IsCustomPopulationGroup(instanceGroupId))
+						if (instanceGroupId.IsValid() && owner.IsCustomOrDefaultPopulationGroup(instanceGroupId))
 							owner.PopulationListModifiedEvent.Broadcast();
 					}
 				}
@@ -1697,7 +1876,11 @@ bool AITwinPopulationTool::FImpl::ComputeTransformFromHitResult(
 
 	auto& SavedTransform = SavedTransformsByType[static_cast<size_t>(population->GetObjectType())];
 
-	if (!population->IsRotationVariationEnabled())
+	if (bInteractivePlacement && bPreviewPlacedObject && SavedTransform.bHasPlacementRotation)
+	{
+		RotVar = SavedTransform.AngleZ;
+	}
+	else if (!population->IsRotationVariationEnabled())
 	{
 		// Reuse the last saved angle for this population type, if any.
 		// Angles are now saved by object type, and for cutouts, we ignore it (AzDev#2082180).
@@ -1800,18 +1983,11 @@ bool AITwinPopulationTool::FImpl::ComputeTransformFromHitResult(
 
 FHitResult AITwinPopulationTool::FImpl::LineTraceFromMousePos()
 {
-	FHitResult HitResult;
-
-	APlayerController* playerController = owner.GetWorld()->GetFirstPlayerController();
-
-	if (!playerController)
-		return HitResult;
-
-	FVector traceStart, traceEnd, traceDir;
-	if (!playerController->DeprojectMousePositionToWorld(traceStart, traceDir))
-		return HitResult;
-
-	traceEnd = traceStart + traceDir * 1e8f;
+	UWorld const* World = owner.GetWorld();
+	if (!World)
+	{
+		return FHitResult();
+	}
 
 	TArray<AActor const*> ActorsToIgnore;
 	if (toolMode == EPopulationToolMode::RemoveInstances ||	draggedAssetPopulation || bInteractivePlacement)
@@ -1826,12 +2002,13 @@ FHitResult AITwinPopulationTool::FImpl::LineTraceFromMousePos()
 	{
 		// Splines added for the display of box edges should also be ignored during interactive placement.
 		// (In fact all splines, as they are not real physical objects...)
-		ITwin::AppendSplineHelpers(ActorsToIgnore, owner.GetWorld());
+		ITwin::AppendSplineHelpers(ActorsToIgnore, World);
 	}
 
+	FHitResult HitResult;
 	FITwinTracingHelper TracingHelper;
 	TracingHelper.AddIgnoredActors(ActorsToIgnore);
-	TracingHelper.FindNearestImpact(HitResult, owner.GetWorld(), traceStart, traceEnd);
+	TracingHelper.FindNearestImpactFromMousePos(HitResult, World);
 
 	return HitResult;
 }
@@ -2002,7 +2179,7 @@ void AITwinPopulationTool::FImpl::MultiLineTraceFromMousePos(
 			}
 			// If items have been added to a previously empty custom group, we need
 			// to add this group to the population panel group list.
-			if (instanceGroupId.IsValid() && owner.IsCustomPopulationGroup(instanceGroupId))
+			if (instanceGroupId.IsValid() && owner.IsCustomOrDefaultPopulationGroup(instanceGroupId))
 				owner.PopulationListModifiedEvent.Broadcast();
 #ifndef RELEASE_CONFIG
 			BrushAddedInstancesInfo[Population].NumAddedInstances++;
@@ -2125,19 +2302,10 @@ size_t AITwinPopulationTool::FImpl::CollectEditedPopulations()
 
 void AITwinPopulationTool::FImpl::UpdatePopulationsCollisionType() const
 {
-	ECollisionEnabled::Type collisionType = ECollisionEnabled::NoCollision;
-
-	if (enabled &&
+	bool const bEnableCollisions = enabled &&
 		(toolMode == EPopulationToolMode::Select ||
-		 toolMode == EPopulationToolMode::RemoveInstances))
-	{
-		collisionType = ECollisionEnabled::QueryOnly;
-	}
-
-	for (auto actor : GetAllPopulations())
-	{
-		Cast<AITwinPopulation>(actor)->SetCollisionEnabled(collisionType);
-	}
+		 toolMode == EPopulationToolMode::RemoveInstances);
+	AITwinPopulation::EnableCollisions(owner.GetWorld(), bEnableCollisions, false);
 }
 
 void AITwinPopulationTool::FImpl::RestrictPickingOnClippingPrimitives(bool bInRestrictPickingOnClipping /*= true*/)
@@ -2146,14 +2314,9 @@ void AITwinPopulationTool::FImpl::RestrictPickingOnClippingPrimitives(bool bInRe
 
 	if (bRestrictPickingOnClipping)
 	{
-		// Make sure all clipping primitives can be picked.
+		// Make sure only clipping primitives can be picked.
 		UpdatePopulationsArray();
-		for (auto actor : GetAllPopulations())
-		{
-			AITwinPopulation* Population = Cast<AITwinPopulation>(actor);
-			if (Population->IsClippingPrimitive())
-				Population->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
-		}
+		AITwinPopulation::EnableCollisions(owner.GetWorld(), false, true);
 	}
 }
 
@@ -2282,40 +2445,56 @@ void AITwinPopulationTool::FImpl::PopulateSpline()
 	PopulateSpline(*owner.SelectedSpline, /*bFinalEdit*/true);
 }
 
-void AITwinPopulationTool::FImpl::UpdateGroupId(AITwinSplineHelper const* CurSpline)
+void AITwinPopulationTool::FImpl::ResetCurrentPopulationGroupId(bool bOverwriteCustom/* = false*/)
 {
-	if (!ensure(decorationHelper))
-		return;
-	
-	AdvViz::SDK::RefID newGroupId = instanceGroupId;
-	if (CurSpline == nullptr)
+	// If a custom population group is used, we keep it, unless bOverwriteCustom is true.
+	// Otherwise, we use the default static instances group.
+	if (!owner.IsCustomPopulationGroup(instanceGroupId) || bOverwriteCustom)
+		SetCurrentPopulationGroupId(decorationHelper->GetStaticInstancesGroupId());
+}
+
+void AITwinPopulationTool::FImpl::SetCurrentPopulationGroupId(const AdvViz::SDK::RefID& groupId)
+{
+	if (groupId.IsValid() && groupId != instanceGroupId)
 	{
-		// If a custom population group is used, we keep it.
-		// Otherwise, we use the default static instances group.
-		if (!owner.IsCustomPopulationGroup(instanceGroupId))
-			newGroupId = decorationHelper->GetStaticInstancesGroupId();
+		if (bInteractivePlacement && HasSelectedInstance())
+		{
+			// If we are in interactive placement mode, we also need to change group of the current instance
+			// so that it gets assigned to the new group once its placement is finalized.
+			auto SourcePopulation = selectedPopulation;
+			auto SourceInstanceIndex = selectedInstanceIndex;
+			auto Transform = SourcePopulation->GetInstanceTransform(SourceInstanceIndex);
+			FString Asset = UTF8_TO_TCHAR(SourcePopulation->GetObjectRef().c_str());
+			if (AITwinPopulation* TargetPopulation = decorationHelper->GetOrCreatePopulation(Asset, groupId))
+			{
+				selectedPopulation = TargetPopulation;
+				selectedInstanceIndex = TargetPopulation->AddInstance(Transform, AITwinPopulation::EAddInstanceContext::Copy);
+				SourcePopulation->RemoveInstance(SourceInstanceIndex);
+			}
+		}
+		SetCurrentInstanceGroupId(groupId);
+		CollectEditedPopulations();
 	}
-	else
+}
+
+AdvViz::SDK::RefID AITwinPopulationTool::FImpl::GetInstanceGroupIdForSpline(AITwinSplineHelper const* Spline)
+{
+	AdvViz::SDK::RefID SplineGroupId = AdvViz::SDK::RefID::Invalid();
+	if (ensure(decorationHelper) && Spline)
 	{
-		auto itGroupId = splineToGroupId.find(CurSpline);
+		auto itGroupId = splineToGroupId.find(Spline);
 		if (itGroupId == splineToGroupId.end())
 		{
 			// Initiate a new group for this spline
-			newGroupId = decorationHelper->GetInstancesGroupIdForSpline(*CurSpline);
-			splineToGroupId.emplace(CurSpline, newGroupId); 
+			SplineGroupId = decorationHelper->GetInstancesGroupIdForSpline(*Spline);
+			splineToGroupId.emplace(Spline, SplineGroupId);
 		}
 		else
 		{
-			newGroupId = itGroupId->second;
+			SplineGroupId = itGroupId->second;
 		}
 	}
-
-	// If a change is detected, we must collect populations again (as they depend the group ID).
-	if (instanceGroupId != newGroupId)
-	{
-		SetCurrentInstanceGroupId(newGroupId);
-		CollectEditedPopulations();
-	}
+	return SplineGroupId;
 }
 
 FString AITwinPopulationTool::FImpl::GetTransformationName()
@@ -2421,7 +2600,7 @@ void AITwinPopulationTool::FImpl::PopulateSpline(AITwinSplineHelper const& Targe
 bool AITwinPopulationTool::FImpl::StartSplinePopulationJob(AITwinSplineHelper const& TargetSpline,
 	FSplinePopulationState& State)
 {
-	UpdateGroupId(&TargetSpline);
+	SetCurrentPopulationGroupId(GetInstanceGroupIdForSpline(&TargetSpline));
 
 	FPopulationIdentifier popHandle = GetPopulationIdentifierFromSpline(TargetSpline.GetAVizSplineId());
 	auto popHelper = GetMutablePopulationInfo(popHandle);
@@ -2606,6 +2785,19 @@ void AITwinPopulationTool::FImpl::TickSplinePopulationJobs()
 			++It;
 			continue;
 		}
+		if (!State.RunningJob->bCancelled && State.RunningJob->Spline.IsValid())
+		{
+			if (!State.RunningJob->bHeightQueryStarted)
+			{
+				State.RunningJob->bHeightQueryStarted = true;
+				QuerySplinePopulationHeights(State.RunningJob);
+			}
+			if (!State.RunningJob->bHeightsReady)
+			{
+				++It;
+				continue;
+			}
+		}
 		std::shared_ptr<FSplinePopulationJob> Job = std::move(State.RunningJob);
 		State.RunningJob.reset();
 
@@ -2654,6 +2846,34 @@ void AITwinPopulationTool::FImpl::CancelSplinePopulationJobs(AdvViz::SDK::RefID 
 	}
 }
 
+void AITwinPopulationTool::FImpl::QuerySplinePopulationHeights(
+	std::shared_ptr<FSplinePopulationJob> const& Job)
+{
+	UWorld const* World = owner.GetWorld();
+	FVector const TraceDir = FVector::DownVector;
+	double const ZStart = Job->BoundsMaxZ + 1e5;
+	TArray<FITwinTracingHelper::FTraceSegment> Traces;
+	for (glm::dvec3 const& SplinePos : Job->Positions)
+	{
+		FVector const TraceStart(SplinePos.x, SplinePos.y, ZStart);
+		Traces.Add({ TraceStart, TraceStart + TraceDir * 1e8f });
+	}
+	FITwinTracingHelper TracingHelper;
+	UpdatePopulationsArray();
+	TracingHelper.AddIgnoredActors(GetAllPopulations());
+	TArray<AActor const*> ActorsToIgnore;
+	if (owner.GizmoActorClass)
+		ActorsToIgnore.Add(UGameplayStatics::GetActorOfClass(World, owner.GizmoActorClass));
+	ITwin::AppendSplineHelpers(ActorsToIgnore, World);
+	TracingHelper.AddIgnoredActors(ActorsToIgnore);
+	TracingHelper.FindNearestImpactsPrecise(World, Traces, [Job](TArray<FHitResult>&& Impacts)
+		{
+			if (!Job->bCancelled)
+				Job->Impacts = MoveTemp(Impacts);
+			Job->bHeightsReady = true;
+		});
+}
+
 void AITwinPopulationTool::FImpl::ApplySplinePopulationJob(FSplinePopulationJob& Job)
 {
 	AITwinSplineHelper const& TargetSpline = *Job.Spline;
@@ -2661,7 +2881,7 @@ void AITwinPopulationTool::FImpl::ApplySplinePopulationJob(FSplinePopulationJob&
 	if (!SplineComp)
 		return;
 
-	UpdateGroupId(&TargetSpline);
+	SetCurrentPopulationGroupId(GetInstanceGroupIdForSpline(&TargetSpline));
 
 	FPopulationIdentifier popHandle = GetPopulationIdentifierFromSpline(TargetSpline.GetAVizSplineId());
 	auto popHelper = GetMutablePopulationInfo(popHandle);
@@ -2684,25 +2904,10 @@ void AITwinPopulationTool::FImpl::ApplySplinePopulationJob(FSplinePopulationJob&
 	if (EditedPopulationsActors.empty())
 		return;
 
-	std::vector<glm::dvec3> const& Positions = Job.Positions;
-	if (Positions.empty())
+	if (Job.Impacts.IsEmpty())
 		return;
 
 	uint32 NumAddedInstances = 0;
-	// Project sampled spline position onto scene.
-	UWorld const* World = owner.GetWorld();
-	float const ZStart = static_cast<float>(Job.BoundsMaxZ + 1e5);
-	FVector const TraceDir = FVector::DownVector;
-	FITwinTracingHelper TracingHelper;
-	UpdatePopulationsArray();
-	TracingHelper.AddIgnoredActors(GetAllPopulations());
-	TArray<AActor const*> ActorsToIgnore;
-	if (owner.GizmoActorClass)
-	{
-		ActorsToIgnore.Add(UGameplayStatics::GetActorOfClass(World, owner.GizmoActorClass));
-	}
-	ITwin::AppendSplineHelpers(ActorsToIgnore, World);
-	TracingHelper.AddIgnoredActors(ActorsToIgnore);
 	InstancesRotationVariation = FMath::DegreesToRadians(popHelper->GetRotation());
 	InstancesScaleVariation = popHelper->GetScale();
 	InstancesRotationVariationMin = InstancesRotationVariation;
@@ -2721,13 +2926,9 @@ void AITwinPopulationTool::FImpl::ApplySplinePopulationJob(FSplinePopulationJob&
 		InstancesScaleVariationMax = popHelper->GetScaleRange().GetUpperBoundValue();
 		InstancesScaleVariation = FMath::Abs(InstancesScaleVariationMax - InstancesScaleVariationMin);
 	}
-	for (glm::dvec3 const& SplinePos : Positions)
+	for (FHitResult const& HitResult : Job.Impacts)
 	{
-		// Project spline position onto ground
-		FVector TraceStart = { SplinePos.x, SplinePos.y, ZStart };
-		FVector TraceEnd = TraceStart + TraceDir * 1e8f;
-		FHitResult HitResult;
-		if (!TracingHelper.FindNearestImpact(HitResult, World, TraceStart, TraceEnd))
+		if (!HitResult.bBlockingHit)
 			continue;
 
 		int32 popIndex = EditedPopulationsActors.size() > 1 ?
@@ -2872,6 +3073,43 @@ AITwinPopulation* AITwinPopulationTool::GetSelectedPopulation() const
 int32 AITwinPopulationTool::GetSelectedInstanceIndex() const
 {
 	return Impl->GetSelectedInstanceIndex();
+}
+
+double AITwinPopulationTool::GetSelectedInstanceGizmoRadius() const
+{
+	const AITwinPopulation* Population = Impl->GetSelectedPopulation();
+	if (!Population || !Impl->HasSelectedInstance())
+		return 0.;
+	return GetBoundsGizmoRadius(Population->GetMasterMeshBoundingBox(),
+		Population->GetInstanceTransform(Impl->GetSelectedInstanceIndex()), GetSelectionTransform().GetLocation());
+}
+
+bool AITwinPopulationTool::GetSelectedInstanceGizmoFootprint(TArray<FVector>& OutCorners) const
+{
+	const AITwinPopulation* Population = Impl->GetSelectedPopulation();
+	if (!Population || !Impl->HasSelectedInstance())
+	{
+		OutCorners.Reset();
+		return false;
+	}
+	return ITwin::Transform2DGizmo::GetBoundsFootprint(Population->GetMasterMeshBoundingBox(),
+		Population->GetInstanceTransform(Impl->GetSelectedInstanceIndex()),
+		GetSelectionTransform().GetLocation(), OutCorners);
+}
+
+TOptional<double> AITwinPopulationTool::GetSelectedInstanceGizmoTopOffset() const
+{
+	const AITwinPopulation* Population = Impl->GetSelectedPopulation();
+	if (!Population || !Impl->HasSelectedInstance()
+		// The cut-out plane's vertical arrow follows the plane normal and starts right at the gizmo
+		// anchor (a visible point of the infinite plane): the world-Z bounds offset is meaningless
+		// for it (and could be huge for a steeply tilted plane).
+		|| Population->GetObjectType() == EITwinInstantiatedObjectType::ClippingPlane)
+	{
+		return {};
+	}
+	return GetBoundsGizmoTopOffset(Population->GetMasterMeshBoundingBox(),
+		Population->GetInstanceTransform(Impl->GetSelectedInstanceIndex()), GetSelectionTransform().GetLocation());
 }
 
 void AITwinPopulationTool::SetSelectedPopulation(AITwinPopulation* population)
@@ -3941,10 +4179,13 @@ void AITwinPopulationTool::FImpl::OnActivatePicking(bool bActivate)
 				ITwin::ActivateSplineTool(owner.GetWorld(), EITwinSplineUsage::SplinePopulation, SplineTool);
 			SetAllPopulationProxiesVisibility(true);
 		}
+		// Enable collisions, so that hovering can work.
+		AITwinPopulation::EnableCollisions(owner.GetWorld(), true, std::nullopt);
 	}
 	else
 	{
 		HideAllPopulationProxies();
+		AITwinPopulation::EnableCollisions(owner.GetWorld(), false, std::nullopt);
 	}
 }
 
@@ -4804,6 +5045,8 @@ void AITwinPopulationTool::Deactivate()
 	ActivationEvent.Broadcast(false);
 
 	Impl->HideAllPopulationProxies();
+
+	AITwinPopulation::EnableCollisions(GetWorld(), false, std::nullopt);
 }
 
 void AITwinPopulationTool::FImpl::ToggleSplineToolForSelectedPath()
@@ -4883,6 +5126,16 @@ bool AITwinPopulationTool::ShowOnlyTranslationZGizmoImpl() const
 	return Impl->ShowOnlyTranslationZGizmo();
 }
 
+bool AITwinPopulationTool::Uses2DGizmoImpl() const
+{
+	return Impl->Uses2DGizmo();
+}
+
+FQuat AITwinPopulationTool::GetGizmo2DAxesRotationImpl() const
+{
+	return Impl->GetGizmo2DAxesRotation();
+}
+
 namespace
 {
 	class [[nodiscard]] FPopulationToolDisabler : public AITwinInteractiveTool::FToolDisabler
@@ -4958,10 +5211,7 @@ void AITwinPopulationTool::AddNewCustomPopulationGroup(const std::string& groupN
 	{
 		auto groupId = Impl->decorationHelper->AddNewCustomInstancesGroup(groupName);
 		if (setAsCurrent)
-		{
-			Impl->SetCurrentInstanceGroupId(groupId);
-			Impl->CollectEditedPopulations();
-		}
+			Impl->SetCurrentPopulationGroupId(groupId);
 	}
 }
 
@@ -4970,11 +5220,7 @@ void AITwinPopulationTool::SetCurrentPopulationGroup(const std::string& groupNam
 	auto newGroupId = IsDefaultPopulationGroup(groupName) ?
 		Impl->decorationHelper->GetStaticInstancesGroupId()
 		: Impl->decorationHelper->GetInstancesGroupIdFromName(groupName);
-	if (newGroupId.IsValid() && newGroupId != Impl->instanceGroupId)
-	{
-		Impl->SetCurrentInstanceGroupId(newGroupId);
-		Impl->CollectEditedPopulations();
-	}
+	Impl->SetCurrentPopulationGroupId(newGroupId);
 }
 
 std::string AITwinPopulationTool::GetCurrentPopulationGroup() const
@@ -4993,6 +5239,11 @@ std::string AITwinPopulationTool::GetCurrentPopulationGroup() const
 		}
 	}
 	return {};
+}
+
+bool AITwinPopulationTool::IsCustomOrDefaultPopulationGroup(const AdvViz::SDK::RefID& groupId) const
+{
+	return groupId == Impl->decorationHelper->GetStaticInstancesGroupId() || IsCustomPopulationGroup(groupId);
 }
 
 bool AITwinPopulationTool::IsCustomPopulationGroup(const AdvViz::SDK::RefID& groupId) const
@@ -5032,6 +5283,24 @@ std::vector<std::string> AITwinPopulationTool::GetCustomPopulationGroupsList(boo
 	return result;
 }
 
+bool AITwinPopulationTool::IsPopulationGroupEmpty(const std::string& groupName) const
+{
+	if (auto instancesManager = Impl->decorationHelper->GetInstancesManager())
+	{
+		if (auto gpPtr = Impl->GetGroupFromName(groupName))
+		{
+			auto gp = gpPtr->GetRAutoLock();
+			auto Populations = Impl->decorationHelper->GetPopulations(gp->GetId());
+			for (auto population : Populations)
+			{
+				if (IsPartOfPopulationGroups(population) && population->GetNumberOfInstances() > 0)
+					return false;
+			}
+		}
+	}
+	return true;
+}
+
 bool AITwinPopulationTool::IsPopulationGroupVisible(const std::string& groupName) const
 {
 	if (auto instancesManager = Impl->decorationHelper->GetInstancesManager())
@@ -5057,7 +5326,7 @@ void AITwinPopulationTool::SetPopulationGroupVisible(const std::string& groupNam
 			auto Populations = Impl->decorationHelper->GetPopulations(gp->GetId());
 			for (auto population : Populations)
 			{
-				if (population)
+				if (IsPartOfPopulationGroups(population))
 					population->SetHiddenInGame(!visible);
 			}
 		}
@@ -5081,7 +5350,7 @@ void AITwinPopulationTool::SetAllPopulationGroupsVisible(bool visible)
 				auto Populations = Impl->decorationHelper->GetPopulations(id);
 				for (auto population : Populations)
 				{
-					if (population && !population->IsClippingPrimitive())
+					if (IsPartOfPopulationGroups(population))
 						population->SetHiddenInGame(!visible);
 				}
 			}
@@ -5100,7 +5369,7 @@ void AITwinPopulationTool::ZoomOnPopulationGroup(const std::string& groupName)
 			auto Populations = Impl->decorationHelper->GetPopulations(gp->GetId());
 			for (auto population : Populations)
 			{
-				if (!population)
+				if (!IsPartOfPopulationGroups(population))
 					continue;
 
 				int32 const NumInstances = population->GetNumberOfInstances();
@@ -5171,11 +5440,11 @@ void AITwinPopulationTool::RemovePopulationGroup(const std::string& groupName)
 			auto Populations = Impl->decorationHelper->GetPopulations(gp->GetId());
 			for (auto population : Populations)
 			{
-				if (population)
+				if (IsPartOfPopulationGroups(population))
 					population->RemoveAllInstances();
 			}
 			//instancesManager->RemoveGroupInstances(gp->GetId());
-			if (gp->GetType() == AdvViz::SDK::InstancesManager::CUSTOM_GROUP_TYPE)
+			if (gp->GetType() == AdvViz::SDK::InstancesManager::CUSTOM_GROUP_TYPE) // do not remove the default group, just clear it
 				instancesManager->RemoveInstancesGroup(gpPtr);
 			PopulationListModifiedEvent.Broadcast();
 		}

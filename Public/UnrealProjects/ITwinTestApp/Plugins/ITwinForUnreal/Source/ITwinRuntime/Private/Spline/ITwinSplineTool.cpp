@@ -8,6 +8,7 @@
 
 #include <Spline/ITwinSplineTool.h>
 
+#include <Callouts/ITwinCallout.h>
 #include <Spline/ITwinSplineGeometry.h>
 #include <Spline/ITwinSplineHelper.h>
 #include <CameraViewHelper.h>
@@ -25,6 +26,7 @@
 
 
 // UE headers
+#include <Blueprint/SlateBlueprintLibrary.h>
 #include <Blueprint/WidgetLayoutLibrary.h>
 #include <Camera/CameraActor.h>
 #include <Camera/CameraComponent.h>
@@ -87,19 +89,42 @@ public:
 	TArray<TWeakObjectPtr<const AActor>> ActorsExcludedFromPicking; // for interactive cut-out polygon creation
 	TArray<TWeakObjectPtr<const AActor>> ActorsExcludedFromPicking_PointInsertion;
 
+	//! True while the selected point is being dragged on the scene surface with the mouse.
+	bool bMovingPointOnSurface = false;
+	//! True if the current drag was initiated from the UI (2D gizmo press); in this case, the
+	//! dedicated drag events are broadcast (see AITwinInteractiveTool::SelectionDragStartedEvent).
+	bool bPointDragFromUI = false;
+	//! Cursor position when the drag started; the point is only moved once the cursor has actually
+	//! moved, so that a simple click just selects the point without snapping it to the surface.
+	FVector2D DragStartCursorPos = FVector2D::ZeroVector;
+	bool bDragCursorMoved = false;
+	//! Offset (in viewport pixels) between the point's screen position and the cursor at drag start
+	//! (the drag can be initiated by grabbing a gizmo arrow, which is offset from the point itself);
+	//! preserved during the drag so that the point does not jump under the cursor.
+	FVector2D DragPickOffsetPixels = FVector2D::ZeroVector;
+	//! True while the drag only changes the height of the selection (vertical gizmo arrow).
+	bool bDragHeightOnly = false;
+	//! Selection location and cursor position (in viewport pixels) at the start of a height drag.
+	FVector DragStartLocation = FVector::ZeroVector;
+	FVector2D DragStartCursorPixel = FVector2D::ZeroVector;
+	//! Actors ignored when projecting the dragged point onto the scene (all spline helpers).
+	TArray<TWeakObjectPtr<const AActor>> ActorsExcludedFromPicking_PointDrag;
+
 	FTimerHandle RefreshTimerHandle;
 
 	bool bPreventDeletion = false; // workaround for duplicated events in iTS + shipping
 	FTimerHandle PreventDeletionTimerHandle;
 
-	static bool bAutomaticSplineVisibility;
+	// In interactive creation mode, avoid interference with the forms/annotations markers.
+	TOptional<AITwinCallout::FInteractionDisablerScope> CalloutInteractionDisabler;
 
+	static bool bAutomaticSplineVisibility;
 
 	FImpl(AITwinSplineTool& inOwner);
 
 	// Implementation of AITwinSplineTool functions
 	AITwinSplineHelper* GetSelectedSpline() const;
-	void SetSelectedSpline(AITwinSplineHelper* splineHelper, bool bHasJustDeletedSelectedSpline = false);
+	void SetSelectedSpline(AITwinSplineHelper* splineHelper, bool bHasJustDeletedSelectedSpline = false, bool bBroadcastSplineSelection = true);
 	void SetSelectedPointIndex(int32 pointIndex, bool bBroadcastPointSelection = false);
 	int32 GetSelectedPointIndex() const;
 	bool HasSelection() const;
@@ -114,7 +139,18 @@ public:
 	void EnableDuplicationWhenMovingPoint(bool value);
 	FTransform GetSelectionTransform() const;
 	void OnSelectionTransformStarted();
+	void OnSelectionTransformCompleted();
 	void SetSelectionTransform(const FTransform& transform);
+
+	//! Start moving the selected point on the scene surface.
+	//! If bRequestedByUIWidget is false (viewport click), the move only starts if the mouse was
+	//! actually pressed on the selected point's 3D mesh; if true (2D widget pin press), the pin press
+	//! already proves it, and no verification is done.
+	//! If bChangeHeightOnly is true, only the height of the selection follows the mouse motion.
+	//! Returns true if the interactive move was started (or already in progress).
+	bool StartMovingPointOnSurface(bool bRequestedByUIWidget = false, bool bChangeHeightOnly = false);
+	//! Stop moving the selected point on the scene surface, if applicable.
+	void StopMovingPointOnSurface();
 	void SetEnabled(bool value);
 	bool IsEnabled() const;
 	void ResetToDefault();
@@ -122,13 +158,13 @@ public:
 	void BuildListOfActorsToExcludeForPointInsertion();
 	bool DoMouseClickAction();
 
-	inline FHitResult DoPickingAtMousePosition(const TArray<TWeakObjectPtr<const AActor>>& ExcludedActors) const;
+	inline FHitResult DoPickingAtMousePosition(const TArray<TWeakObjectPtr<const AActor>>& ExcludedActors,
+		FVector2D const* CustomMousePosition = nullptr) const;
 	bool ActionOnTick(float DeltaTime);
 
 	AITwinSplineHelper* AddSpline(FVector const& Position, TArray<FVector> const& CustomSplinePoints = {});
 
 	bool LoadSpline(AdvViz::SDK::ISplinePtr const& Spline);
-
 
 	bool GetSplineReferencePosition(FVector& RefLocation, FBox& OutBox,
 		AITwinSplineHelper const* SpecificSpline = nullptr) const;
@@ -136,7 +172,7 @@ public:
 		AITwinSplineHelper const* SpecificSpline = nullptr) const;
 
 	EITwinSplineToolMode GetMode() const { return ToolMode; }
-	void SetMode(EITwinSplineToolMode NewMode) { ToolMode = NewMode; }
+	void SetMode(EITwinSplineToolMode NewMode);
 
 	//! Toggle interactive creation mode on/off. If the creation is toggled on for cut-out usage and
 	//! \param bTriggeredFromITS Whether the event was triggered from iTwinStudio (as opposed to Unreal)
@@ -187,14 +223,40 @@ AITwinSplineTool::FImpl::FImpl(AITwinSplineTool& inOwner)
 {
 }
 
+void AITwinSplineTool::FImpl::SetMode(EITwinSplineToolMode NewMode)
+{
+	ToolMode = NewMode;
+
+	// Manage callout interaction state.
+	if (ToolMode == EITwinSplineToolMode::InteractiveCreation)
+	{
+		// During interactive creation, disable callout interactions.
+		if (!CalloutInteractionDisabler.IsSet())
+		{
+			CalloutInteractionDisabler.Emplace(owner.GetWorld());
+		}
+	}
+	else
+	{
+		CalloutInteractionDisabler.Reset();
+	}
+}
+
 AITwinSplineHelper* AITwinSplineTool::FImpl::GetSelectedSpline() const
 {
 	return selectedSplineHelper;
 }
 
 void AITwinSplineTool::FImpl::SetSelectedSpline(AITwinSplineHelper* splineHelper,
-	bool bHasJustDeletedSelectedSpline /*= false*/)
+	bool bHasJustDeletedSelectedSpline /*= false*/,
+	bool bBroadcastSplineSelection /*= true*/)
 {
+	// While the selected point is being moved on the scene surface, re-selecting the same spline must
+	// not reset the point selection (which would abort the move). This typically happens when iTwin
+	// Studio echoes the selection back to Unreal during the drag (see UClippingItsProxy).
+	if (bMovingPointOnSurface && splineHelper == selectedSplineHelper)
+		return;
+
 	AITwinSplineHelper* const previouslySelected = selectedSplineHelper;
 	const bool bChangeSelection = (selectedSplineHelper != splineHelper);
 	if (bChangeSelection)
@@ -252,7 +314,7 @@ void AITwinSplineTool::FImpl::SetSelectedSpline(AITwinSplineHelper* splineHelper
 	}
 
 	// NB. Deletion event will be triggered differently.
-	if (!bHasJustDeletedSelectedSpline)
+	if (!bHasJustDeletedSelectedSpline && bBroadcastSplineSelection)
 	{
 		owner.SplineSelectionEvent.Broadcast();
 	}
@@ -260,6 +322,10 @@ void AITwinSplineTool::FImpl::SetSelectedSpline(AITwinSplineHelper* splineHelper
 
 void AITwinSplineTool::FImpl::SetSelectedPointIndex(int32 PointIndex, bool bBroadcastPointSelection /*= false*/)
 {
+	// Do not let a selection reset abort an ongoing interactive point move (see SetSelectedSpline).
+	if (bMovingPointOnSurface && PointIndex == INDEX_NONE)
+		return;
+
 	if (selectedSplineHelper)
 	{
 		selectedSplineHelper->SetSelectedPointIndex(PointIndex);
@@ -448,12 +514,136 @@ void AITwinSplineTool::FImpl::OnSelectionTransformStarted()
 			if (ToolMode != EITwinSplineToolMode::InteractiveCreation)
 			{
 				owner.SplinePointMovingStartedEvent.Broadcast();
+				StartMovingPointOnSurface();
 			}
 		}
 		else
 		{
 			owner.SplineMovingStartedEvent.Broadcast();
 		}
+	}
+}
+
+void AITwinSplineTool::FImpl::OnSelectionTransformCompleted()
+{
+	StopMovingPointOnSurface();
+}
+
+bool AITwinSplineTool::FImpl::StartMovingPointOnSurface(bool bRequestedByUIWidget /*= false*/,
+	bool bChangeHeightOnly /*= false*/)
+{
+	if (bMovingPointOnSurface)
+		return true;
+	if (!IsEnabled() || GetMode() == EITwinSplineToolMode::InteractiveCreation)
+		return false;
+	if (!IsValid(selectedSplineHelper))
+		return false;
+	// The drag can concern the selected point, or the whole spline if no point is selected (the 2D
+	// move gizmo is also shown for whole-spline selections).
+	const bool bDraggingPoint = HasSelectedPoint();
+	if (bDraggingPoint && !selectedSplineHelper->IsPointEditionAllowed())
+		return false;
+	if (!bRequestedByUIWidget)
+	{
+		// In 2D mode, the drag is initiated by grabbing the 2D move gizmo (see
+		// StartMovingSelectionOnSurfaceImpl); dragging a whole spline is only started this way.
+		if (AITwinSplineHelper::Is2DDrawingEnabled() || !bDraggingPoint)
+			return false;
+		// Only start the interactive move if the mouse was actually pressed on the selected point.
+		// Tilesets are ignored, as done for point selection/insertion: the points lie on the scene
+		// surface, so a raw trace would hit the ground before the point mesh.
+		// NB: test USplineMeshComponent before UStaticMeshComponent, as the former inherits the latter.
+		const FHitResult HitResult = DoPickingAtMousePosition(ActorsExcludedFromPicking_PointInsertion);
+		if (HitResult.GetActor() != selectedSplineHelper
+			|| !HitResult.GetComponent()
+			|| HitResult.GetComponent()->IsA(USplineMeshComponent::StaticClass())
+			|| !HitResult.GetComponent()->IsA(UStaticMeshComponent::StaticClass()))
+		{
+			return false;
+		}
+		const int32 HitPointIndex = selectedSplineHelper->FindPointIndexFromMeshComponent(
+			Cast<UStaticMeshComponent>(HitResult.GetComponent()));
+		if (HitPointIndex == INDEX_NONE || HitPointIndex != GetSelectedPointIndex())
+			return false;
+	}
+
+	// While dragging, the spline meshes follow the cursor and would be picked themselves, so all
+	// spline helpers are excluded when projecting the selection onto the scene surface.
+	ActorsExcludedFromPicking_PointDrag.Reset();
+	TArray<const AActor*> SplineHelperActors;
+	ITwin::AppendSplineHelpers(SplineHelperActors, owner.GetWorld());
+	for (const AActor* SplineActor : SplineHelperActors)
+	{
+		ActorsExcludedFromPicking_PointDrag.Push(SplineActor);
+	}
+
+	bMovingPointOnSurface = true;
+	bPointDragFromUI = bRequestedByUIWidget;
+	bDragHeightOnly = bChangeHeightOnly;
+	bDragCursorMoved = false;
+	DragStartCursorPos = FSlateApplication::IsInitialized()
+		? FSlateApplication::Get().GetCursorPos() : FVector2D::ZeroVector;
+	DragStartLocation = GetSelectionTransform().GetLocation();
+
+	// Prevent the camera from moving while dragging the point (same pattern as the population
+	// tool's brush mode).
+	APlayerController* PlayerController = owner.GetWorld()->GetFirstPlayerController();
+	if (ensure(PlayerController))
+	{
+		PlayerController->SetIgnoreLookInput(true);
+	}
+
+	// Record the offset between the selection's screen position and the cursor, so that it keeps its
+	// relative position under the cursor during the drag (the drag may start on a gizmo arrow, which
+	// is offset from the selection itself). For height drags, record the start cursor position (the
+	// height then follows the vertical cursor motion).
+	DragPickOffsetPixels = FVector2D::ZeroVector;
+	DragStartCursorPixel = FVector2D::ZeroVector;
+	if (PlayerController && FSlateApplication::IsInitialized())
+	{
+		FVector2D CursorPixel, CursorViewport;
+		USlateBlueprintLibrary::AbsoluteToViewport(owner.GetWorld(),
+			FSlateApplication::Get().GetCursorPos(), CursorPixel, CursorViewport);
+		DragStartCursorPixel = CursorPixel;
+		FVector2D SelectionScreen;
+		if (PlayerController->ProjectWorldLocationToScreen(
+				DragStartLocation,
+				SelectionScreen, true /*bPlayerViewportRelative*/))
+		{
+			DragPickOffsetPixels = SelectionScreen - CursorPixel;
+		}
+	}
+
+	if (bPointDragFromUI)
+	{
+		// Notify the listeners which are notified by the application upon viewport gestures (here the
+		// mouse press was consumed at the Slate level, so the application mouse bindings did not fire).
+		OnSelectionTransformStarted();
+		// Dedicated event allowing the application to record the gesture (typically for undo/redo).
+		owner.SelectionDragStartedEvent.Broadcast();
+	}
+	return true;
+}
+
+void AITwinSplineTool::FImpl::StopMovingPointOnSurface()
+{
+	if (!bMovingPointOnSurface)
+		return;
+	bMovingPointOnSurface = false;
+	bDragHeightOnly = false;
+	ActorsExcludedFromPicking_PointDrag.Reset();
+
+	APlayerController* PlayerController = owner.GetWorld()->GetFirstPlayerController();
+	if (PlayerController)
+	{
+		PlayerController->SetIgnoreLookInput(false);
+	}
+
+	if (bPointDragFromUI)
+	{
+		bPointDragFromUI = false;
+		// Let the application finalize the gesture (typically create an undo entry).
+		owner.SelectionDragCompletedEvent.Broadcast();
 	}
 }
 
@@ -528,6 +718,7 @@ void AITwinSplineTool::FImpl::SetEnabled(bool value)
 		}
 		else
 		{
+			StopMovingPointOnSurface();
 			SetSelectedSpline(nullptr);
 		}
 	}
@@ -759,6 +950,11 @@ bool AITwinSplineTool::FImpl::DoMouseClickAction()
 					if (pointIndex != INDEX_NONE)
 					{
 						SetSelectedPointIndex(pointIndex, /*bBroadcastPointSelection*/true);
+
+						// Allow moving the point on the scene surface in the same click-and-drag
+						// gesture (if the mouse button was already released, the interactive move
+						// will be stopped on the next tick).
+						StartMovingPointOnSurface();
 					}
 				}
 			}
@@ -810,7 +1006,8 @@ bool AITwinSplineTool::FImpl::DoMouseClickAction()
 }
 
 inline
-FHitResult AITwinSplineTool::FImpl::DoPickingAtMousePosition(const TArray<TWeakObjectPtr<const AActor>>& ExcludedActors) const
+FHitResult AITwinSplineTool::FImpl::DoPickingAtMousePosition(const TArray<TWeakObjectPtr<const AActor>>& ExcludedActors,
+	FVector2D const* CustomMousePosition /*= nullptr*/) const
 {
 	TArray<const AActor*> ActorsToExclude;
 	for (auto const& Excluded : ExcludedActors)
@@ -818,13 +1015,87 @@ FHitResult AITwinSplineTool::FImpl::DoPickingAtMousePosition(const TArray<TWeakO
 		if (Excluded.IsValid())
 			ActorsToExclude.Push(Excluded.Get());
 	}
-	return owner.DoPickingAtMousePosition(nullptr, std::move(ActorsToExclude));
+	return owner.DoPickingAtMousePosition(nullptr, std::move(ActorsToExclude), {}, CustomMousePosition);
 }
 
 bool AITwinSplineTool::FImpl::ActionOnTick(float DeltaTime)
 {
 	if (GetMode() != EITwinSplineToolMode::InteractiveCreation)
 	{
+		if (bMovingPointOnSurface)
+		{
+			// NB: the mouse state is queried at the Slate level: when the drag is initiated from the 2D
+			// widget pins, the press/release are consumed by Slate and never reach the player input.
+			const bool bLeftMouseButtonDown = FSlateApplication::IsInitialized()
+				&& FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton);
+			// Safety: stop the interactive move if the selection was lost or if the mouse button was
+			// released without the tool being notified.
+			if (!HasSelection() || !bLeftMouseButtonDown)
+			{
+				StopMovingPointOnSurface();
+			}
+			else
+			{
+				// Only move the point once the cursor has actually moved, so that a simple click just
+				// selects the point without snapping it to the surface below the mouse.
+				if (!bDragCursorMoved && FSlateApplication::IsInitialized())
+				{
+					constexpr double DragThresholdSquared = 9.0; // 3 pixels
+					bDragCursorMoved = FVector2D::DistSquared(
+						FSlateApplication::Get().GetCursorPos(), DragStartCursorPos) > DragThresholdSquared;
+				}
+				if (bDragCursorMoved)
+				{
+					// The cursor position is queried at the Slate level: when the drag is initiated from
+					// UI widgets, the pressed button holds the Slate mouse capture, so the game viewport
+					// does not receive mouse-move events and its cached cursor position (used by default
+					// for picking) stays frozen at the press position.
+					FVector2D PixelPos, ViewportPos;
+					USlateBlueprintLibrary::AbsoluteToViewport(owner.GetWorld(),
+						FSlateApplication::Get().GetCursorPos(), PixelPos, ViewportPos);
+					if (bDragHeightOnly)
+					{
+						// Change the height of the selection, following the vertical cursor motion.
+						APlayerController* PlayerController = owner.GetWorld()->GetFirstPlayerController();
+						FVector2D BasePixel, UpPixel;
+						constexpr double ProbeDist = 100.; // 1 meter
+						if (PlayerController
+							&& PlayerController->ProjectWorldLocationToScreen(DragStartLocation, BasePixel, true)
+							&& PlayerController->ProjectWorldLocationToScreen(
+								DragStartLocation + FVector(0., 0., ProbeDist), UpPixel, true)
+							&& FMath::Abs(BasePixel.Y - UpPixel.Y) > UE_KINDA_SMALL_NUMBER)
+						{
+							const double PixelsPerProbe = BasePixel.Y - UpPixel.Y; // >0: world up is screen up
+							const double DeltaZ =
+								(DragStartCursorPixel.Y - PixelPos.Y) * ProbeDist / PixelsPerProbe;
+							FTransform TM = GetSelectionTransform();
+							TM.SetTranslation(owner.SnapGizmoLocationToGround(
+								DragStartLocation + FVector(0., 0., DeltaZ)));
+							SetSelectionTransform(TM);
+						}
+					}
+					else
+					{
+						// Make the selection follow the scene surface under the mouse.
+						// Keep the initial offset between the cursor and the selection (the drag may have
+						// been started by grabbing a gizmo arrow, slightly offset from it).
+						PixelPos += DragPickOffsetPixels;
+						FHitResult HitResult = DoPickingAtMousePosition(ActorsExcludedFromPicking_PointDrag, &PixelPos);
+						AActor* HitActor = HitResult.GetActor();
+						if (HitActor && !HitActor->IsA(AITwinSplineHelper::StaticClass()))
+						{
+							// Use the selection transform as base, to also support whole-spline drags
+							// (SetSelectionTransform then moves the whole spline to the new location).
+							FTransform TM = GetSelectionTransform();
+							TM.SetTranslation(HitResult.ImpactPoint);
+							SetSelectionTransform(TM);
+						}
+					}
+				}
+				return true;
+			}
+		}
+
 		// N.B. In 2D mode, point insertion is managed by the Unreal widget
 		// (see UITwinSplineHelper2DWidgetImpl).
 		if (IsEnabled() && !AITwinSplineHelper::Is2DDrawingEnabled())
@@ -1872,6 +2143,16 @@ void AITwinSplineTool::OnSelectionTransformStartedImpl()
 	Impl->OnSelectionTransformStarted();
 }
 
+void AITwinSplineTool::OnSelectionTransformCompletedImpl()
+{
+	Impl->OnSelectionTransformCompleted();
+}
+
+bool AITwinSplineTool::StartMovingSelectionOnSurfaceImpl(bool bChangeHeightOnly)
+{
+	return Impl->StartMovingPointOnSurface(true /*bRequestedByUIWidget*/, bChangeHeightOnly);
+}
+
 void AITwinSplineTool::SetSelectionTransformImpl(const FTransform& transform)
 {
 	Impl->SetSelectionTransform(transform);
@@ -2042,11 +2323,11 @@ bool AITwinSplineTool::FImpl::ToggleInteractiveCreationMode(bool bTriggeredFromI
 	ActorsExcludedFromPicking.Reset();
 	interactiveEditionStartPointIndex = 0;
 
-	ToolMode = (PreviousMode == EITwinSplineToolMode::InteractiveCreation)
+	EITwinSplineToolMode const NewToolMode = (PreviousMode == EITwinSplineToolMode::InteractiveCreation)
 		? EITwinSplineToolMode::Undefined
 		: EITwinSplineToolMode::InteractiveCreation;
-
-	if (ToolMode == EITwinSplineToolMode::InteractiveCreation)
+	SetMode(NewToolMode);
+	if (NewToolMode == EITwinSplineToolMode::InteractiveCreation)
 	{
 		// Deselect any spline before creating a new one.
 		SetSelectedSpline(nullptr);
@@ -2199,6 +2480,24 @@ void AITwinSplineTool::SetUsage(EITwinSplineUsage NewUsage)
 	Impl->SetUsage(NewUsage);
 }
 
+bool AITwinSplineTool::Uses2DGizmoImpl() const
+{
+	// NB: the Gizmo2D feature flag is checked by the base class (see SetCanUse2DGizmo).
+	return Impl->HasSelection() && !IsInteractiveCreationMode();
+}
+
+float AITwinSplineTool::GetGizmo2DSizeFactorImpl() const
+{
+	// Compact gizmo around a single spline point (it sits right on the point pin); bigger gizmo
+	// (base-class default) when the whole spline is selected.
+	return HasSelectedPoint() ? 1.f : Super::GetGizmo2DSizeFactorImpl();
+}
+
+bool AITwinSplineTool::ShowOnlyTranslationXYGizmoImpl() const
+{
+	return true;
+}
+
 void AITwinSplineTool::SetCutoutTargets(TilesetAccessArray&& CutoutTargetAccesses)
 {
 	ensure(CutoutTargetAccesses.IsEmpty()
@@ -2257,7 +2556,6 @@ void AITwinSplineTool::SetAutomaticSplineVisibility(bool bAutomatic)
 {
 	FImpl::bAutomaticSplineVisibility = bAutomatic;
 }
-
 
 bool AITwinSplineTool::GetInvertSelectedSplineEffect() const
 {

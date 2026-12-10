@@ -160,10 +160,14 @@ void AITwinGoogle3DTilesController::On3DMapLocationSet(double Latitude, double L
 
 void AITwinGoogle3DTilesController::Set3DMapLocation(double Latitude, double Longitude, double Elevation)
 {
-	std::array<double, 3> const latLongHeight = { Latitude, Longitude, Elevation };
+	FCartographicOrigin const Origin{
+		.latitude = Latitude,
+		.longitude = Longitude,
+		.height = Elevation
+	};
 	for (TActorIterator<AITwinGoogle3DTileset> Google3DIter(GetWorld()); Google3DIter; ++Google3DIter)
 	{
-		(*Google3DIter)->SetGeoLocation(latLongHeight);
+		(*Google3DIter)->SetGeoLocation(Origin);
 	}
 
 	On3DMapLocationSet(Latitude, Longitude, Elevation);
@@ -354,8 +358,17 @@ void AITwinGoogle3DTilesController::Save()
 	if (displayGoogleTilesOpt)
 		ss.displayGoogleTiles = *displayGoogleTilesOpt;
 
+	auto ToSceneArray3Opt = [](const std::optional<FCartographicOrigin>& geoLocation)
+		-> std::optional<std::array<double, 3>>
+	{
+		if (!geoLocation)
+			return std::nullopt;
+		// Scene API expects array in order { latitude, longitude, height }
+		return AdvViz::SDK::ToSceneAPIGeoLocation(*geoLocation);
+	};
+
 	// Retrieve latest values from UI, if any, and update the scene settings accordingly.
-	std::optional<std::array<double, 3>> geoLocationOpt = GetGeolocationFromUI();
+	auto const geoLocationOpt = ToSceneArray3Opt(GetGeolocationFromUI());
 	if (geoLocationOpt && ss.geoLocation != geoLocationOpt.value())
 	{
 		ss.geoLocation = geoLocationOpt.value();

@@ -362,6 +362,8 @@ void FDecorationAsyncIOHelper::InitDecorationService(UWorld* WorldContextObject,
 	decoration.reset(IDecoration::New());
 	decorationITwin = std::make_shared<FString>();
 	bFreezeDecoGCS = false;
+	FITwinMathConversion::transform_.reset();
+	ScenePersistenceAPI::ResetCameraHandedness();
 
 	IInstance::SetNewFct([]() {
 		return static_cast<IInstance*>(new FITwinInstance());
@@ -430,15 +432,15 @@ bool FDecorationAsyncIOHelper::UseGCSForCameras() const
 	return bUseGCSForCameras;
 }
 
-void FDecorationAsyncIOHelper::SetDecoGeoreference(const FVector& latLongHeightDeg)
+void FDecorationAsyncIOHelper::SetDecoGeoreference(const FITwinCartographicLocation& Location)
 {
 	using namespace AdvViz::SDK;
 	if (decoration && (!decoration->GetGCS() || !bFreezeDecoGCS))
 	{
 		GCS WGS8gcs = GCSTransform::GetECEFWGS84WKT();
-		WGS8gcs.center[0] = latLongHeightDeg[0];
-		WGS8gcs.center[1] = latLongHeightDeg[1];
-		WGS8gcs.center[2] = latLongHeightDeg[2];
+		WGS8gcs.center[0] = Location.Latitude;
+		WGS8gcs.center[1] = Location.Longitude;
+		WGS8gcs.center[2] = Location.Height.value_or(0.0);
 		decoration->SetGCS(WGS8gcs);
 		InitDecoGeoreference();
 	}

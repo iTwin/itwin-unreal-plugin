@@ -1354,9 +1354,48 @@ void GltfMaterialHelper::FlushTextureDirectory()
 	}
 }
 
+bool GltfMaterialHelper::IsValidITwinTextureId(std::string const& itwinTextureID)
+{
+	if (itwinTextureID.empty())
+		return false;
+	for (char const c : itwinTextureID)
+	{
+		bool const ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			|| c == '_' || c == '-';
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
+namespace
+{
+	//! Returns true if 'target' is located inside 'baseDir' once both are normalized.
+	bool IsPathInsideDirectory(std::filesystem::path const& baseDir, std::filesystem::path const& target)
+	{
+		std::error_code ec;
+		auto const base = std::filesystem::weakly_canonical(baseDir, ec);
+		if (ec)
+			return false;
+		auto const resolved = std::filesystem::weakly_canonical(target, ec);
+		if (ec)
+			return false;
+		auto const rel = resolved.lexically_relative(base);
+		if (rel.empty() || rel.is_absolute())
+			return false;
+		auto const first = rel.begin();
+		return first != rel.end() && *first != ".." && *first != ".";
+	}
+}
+
 bool GltfMaterialHelper::SetITwinTextureData(std::string const& itwinTextureID, AdvViz::SDK::ITwinTextureData const& textureData,
 	std::filesystem::path& outTexturePath)
 {
+	if (!IsValidITwinTextureId(itwinTextureID))
+	{
+		BE_LOGE("ITwinMaterial", "Invalid iTwin texture identifier: " << itwinTextureID);
+		return false;
+	}
 	if (textureData.bytes.empty() || textureData.width == 0 || textureData.height == 0)
 	{
 		BE_ISSUE("empty texture", itwinTextureID);
@@ -1391,6 +1430,12 @@ bool GltfMaterialHelper::SetITwinTextureData(std::string const& itwinTextureID, 
 	case AdvViz::SDK::ImageSourceFormat::Png: outputPath += ".png"; break;
 	case AdvViz::SDK::ImageSourceFormat::Svg:
 		BE_ISSUE("unsupported format for Cesium texture!", *textureData.format);
+		return false;
+	}
+	if (!IsPathInsideDirectory(textureDir_, outputPath))
+	{
+		BE_LOGE("ITwinMaterial", "iTwin texture path escapes the texture directory: " << itwinTextureID);
+		outputPath.clear();
 		return false;
 	}
 	bool writeOK = false;
@@ -1488,6 +1533,10 @@ std::string GltfMaterialHelper::FindOrCreateTextureID(std::filesystem::path cons
 std::filesystem::path GltfMaterialHelper::FindTextureInCache(std::string const& strTextureID) const
 {
 	BE_ASSERT(hasValidTextureDir_.value_or(false) == true);
+	if (!IsValidITwinTextureId(strTextureID))
+	{
+		return {};
+	}
 	std::filesystem::path const cachedPath_noExt = textureDir_ / strTextureID;
 	for (auto const& ext : { ".jpg", ".png" })
 	{

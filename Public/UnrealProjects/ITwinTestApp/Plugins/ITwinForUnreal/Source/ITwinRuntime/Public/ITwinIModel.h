@@ -507,17 +507,6 @@ public:
 
 	void OnIModelOffsetChanged();
 
-	//! Start loading the decoration attached to this model, if any.
-	UFUNCTION(Category = "iTwin",
-		BlueprintCallable)
-	void LoadDecoration();
-
-	//! Posts a request to start saving the decoration attached to this model, if any.
-	UFUNCTION(Category = "iTwin",
-		BlueprintCallable)
-	void SaveDecoration();
-
-
 	UFUNCTION()
 	void OnSavedViewsRetrieved(bool bSuccess, FSavedViewInfos SavedViews);
 	UFUNCTION()
@@ -561,6 +550,7 @@ public:
 
 	bool AutoRefreshChangeset() const;
 	void DisableAutoRefresh();
+	void SetAutoRefreshChangesetDelay(float DelaySeconds);
 
 	UFUNCTION()
 	bool HasLoadedTileset() const;
@@ -574,9 +564,11 @@ public:
 	void StopOrPauseMovieSequencer();
 
 private:
+	void DoStartExport(bool bForAutoRefresh);
 	void ResetResolvedChangesetId();
 	void SetResolvedChangesetId(FString const& InChangesetId, bool bValidId = true);
 	bool IsFetchingExportForAutoRefresh() const;
+	void ProcessExportInfos(FITwinExportInfos const& ExportInfos, bool bForAutoRefresh);
 
 	/// overridden from AITwinServiceActor:
 	virtual void UpdateOnSuccessfulAuthorization() override;
@@ -653,6 +645,12 @@ private:
 	UPROPERTY(Category = "iTwin|Loading",
 		EditAnywhere)
 	bool bAutoRefreshChangeset = true;
+
+	//! When bAutoRefreshChangeset is true, this is the delay between two checks for a new changeset,
+	//! in seconds. The default value is 60 seconds.
+	UPROPERTY(Category = "iTwin|Loading",
+		EditAnywhere)
+	float AutoRefreshChangesetDelaySeconds = 60.0f;
 
 	class FTilesetAccess;
 };

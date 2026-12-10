@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include <GameFramework/Actor.h>
+#include <ITwinServiceActor.h>
 #include <Templates/Function.h>
 #include <Templates/PimplPtr.h>
 
@@ -42,6 +42,7 @@ class AITwinSplineHelper;
 class UITwinContentManager;
 class AITwinPathAnimTool;
 class AITwinPopulationTool;
+struct FITwinCartographicLocation;
 
 namespace AdvViz::SDK {
 	struct ITwinAtmosphereSettings;
@@ -105,7 +106,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnDecorationIODone, bool, bSuccess)
 DECLARE_DELEGATE_RetVal_OneParam(bool, FOnDownloadRequest, const FString&);
 
 UCLASS()
-class ITWINRUNTIME_API AITwinDecorationHelper : public AActor
+class ITWINRUNTIME_API AITwinDecorationHelper : public AITwinServiceActor
 {
 	GENERATED_BODY()
 
@@ -241,6 +242,11 @@ public:
 		BlueprintCallable)
 	void LoadScene();
 
+	/// overridden from AITwinServiceActor
+	virtual void UpdateOnSuccessfulAuthorization() override;
+	/// overridden from FITwinDefaultWebServicesObserver
+	virtual const TCHAR* GetObserverName() const override;
+
 	//! Returns the root directory path for the official content.
 	FString GetContentRootPath() const;
 
@@ -339,10 +345,6 @@ public:
 	AdvViz::SDK::RefID GetInstancesGroupIdFromName(const std::string& groupName) const;
 	AdvViz::SDK::RefID AddNewCustomInstancesGroup(const std::string& groupName);
 
-	//! Visits all splines that are waiting for linked models to be loaded, and calls the given visitor
-	//! function on each of them.
-	void VisitSplinesWaitingForLinkedModels(const TFunction<void(const AdvViz::SDK::ISpline&)>& Visitor) const;
-
 	AdvViz::SDK::ITwinAtmosphereSettings GetAtmosphereSettings() const;
 	void SetAtmosphereSettings(const AdvViz::SDK::ITwinAtmosphereSettings&) const;
 
@@ -388,11 +390,14 @@ public:
 	virtual std::optional<FTransform> GetMainCameraTransform() const;
 	virtual void TriggerCameraThumbnailUpdate(std::shared_ptr<AdvViz::SDK::ILink> const& CameraLink);
 
+	void FillCameraLink(std::shared_ptr<AdvViz::SDK::ILink>& CameraLink, const FTransform& CameraTransform) const;
+	FTransform GetCameraTransformFromLink(std::shared_ptr<AdvViz::SDK::ILink> const& CameraLink) const;
+
 	std::shared_ptr<AdvViz::SDK::IScenePersistence> GetScenePersistence() const;
 	FString GetSceneID() const;
 	void InitDecorationService(bool bResetConfig = true);
 
-	void SetDecoGeoreference(const FVector& latLongHeight);
+	void SetDecoGeoreference(const FITwinCartographicLocation& Location);
 	AdvViz::expected<void, std::string> InitDecoGeoreference();
 
 	AdvViz::expected<std::vector<std::shared_ptr< AdvViz::SDK::IScenePersistence>>, AdvViz::SDK::HttpError> GetITwinScenes(const FString& itwinid);

@@ -238,7 +238,7 @@ bool FITwinMatPersistenceTestHelper::DoInit(AdvViz::SDK::EITwinEnvironment Env)
 	/// Number is being incremented while free port has not been found.
 	static constexpr int DEFAULT_SERVER_PORT = 8090;
 
-	if (!InitServer(FMaterialPersistenceMockServer::MakeServer(DEFAULT_SERVER_PORT)))
+	if (!InitServer(FMaterialPersistenceMockServer::MakeServer(DEFAULT_SERVER_PORT), "material"))
 	{
 		return false;
 	}
@@ -284,11 +284,12 @@ bool FNUTWaitForAsyncMaterialSaving::Update()
 {
 	if (!MatAsyncCallback || MatAsyncCallback->IsDone())
 	{
-		check(FITwinMatPersistenceTestHelper::Instance().PostCondition());
+		FITwinMatPersistenceTestHelper::Instance().Cleanup();
 		return true;
 	}
 	else
 	{
+		MatAsyncCallback->LogIfNeeded();
 		return false;
 	}
 }
@@ -302,7 +303,7 @@ IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FITwinMaterialPersistenceTest, FITwinAut
 bool FITwinMaterialPersistenceTest::RunTest(const FString& /*Parameters*/)
 {
 	FITwinMatPersistenceTestHelper& Helper = FITwinMatPersistenceTestHelper::Instance();
-	if (!Helper.Init())
+	if (!Helper.Init("MaterialPersistence"))
 	{
 		return false;
 	}

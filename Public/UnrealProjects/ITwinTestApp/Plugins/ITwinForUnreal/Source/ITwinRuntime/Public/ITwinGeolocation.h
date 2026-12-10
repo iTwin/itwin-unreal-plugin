@@ -15,9 +15,20 @@
 #include <Templates/SharedPointer.h>
 
 #include <functional>
+#include <optional>
 
 class ACesiumGeoreference;
 class UWorld;
+
+struct ITWINRUNTIME_API FITwinCartographicLocation
+{
+	//! The latitude in degrees.
+	double Latitude = 0.0;
+	//! The longitude in degrees.
+	double Longitude = 0.0;
+	//! The height in meters, if relevant.
+	std::optional<double> Height;
+};
 
 //! Stores geolocation-related data that can be shared by several iModel and reality data.
 class ITWINRUNTIME_API FITwinGeolocation
@@ -41,6 +52,9 @@ public:
 	//! at iModel level, the elevation needs to be evaluated from another request.
 	bool bNeedElevationEvaluation = false;
 
+	//! Sets the cartographic location.
+	void SetCartographicLocation(const UWorld& World, const FITwinCartographicLocation& Location);
+
 	static TSharedPtr<FITwinGeolocation> Get(UWorld& World);
 
 	//! Returns true if the geolocation instance has been initialized.
@@ -50,7 +64,7 @@ public:
 	//! thus the actual loading of tilesets should be delayed.
 	static bool IsDefaultGeoRefRequestInProgress();
 
-	static std::function<FVector(bool& bRequestInProgress, bool& bHasRelevantElevation)> GetDefaultGeoRefFct;
+	static std::function<FITwinCartographicLocation(bool& bRequestInProgress)> GetDefaultGeoRefFct;
 
 #if WITH_TESTS
 	//! Unlocks the geolocation instance for the given world.

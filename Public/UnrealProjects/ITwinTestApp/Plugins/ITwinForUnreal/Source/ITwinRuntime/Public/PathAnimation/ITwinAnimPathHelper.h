@@ -14,6 +14,7 @@
 #include <GameFramework/Actor.h>
 #include <Misc/EnumRange.h>
 #include <Templates/PimplPtr.h>
+#include <Templates/Function.h>
 #include <Spline/ITwinSplineHelper.h>
 #include <UObject/StrongObjectPtrTemplates.h>
 
@@ -41,10 +42,11 @@ namespace AdvViz::SDK
 
 struct FAnimPathLaneData
 {
-	float LaneSpeed;
-	float LaneOffset;
+	float LaneSpeed = 0.f;
+	float LaneOffset = 0.f;
 	TArray<FTransform> OutTransforms;
-	float OutLength;
+	TArray<bool> OutGroundFallbacks;
+	float OutLength = 0.f;
 };
 
 struct FAnimPathRebakeData
@@ -177,9 +179,7 @@ public:
 
 	virtual bool CanHaveMultipleObjects() const { return false; }
 
-	void BakeAnimation();
-	void BakeAnimationAsync(std::shared_ptr<FAnimPathRebakeData> Data);
-	void FinalizeAsyncBaking(const TArray<FAnimPathLaneData>& LanesData);
+	void BakeAnimation(); // obsolete baking in game thread, see BakeAnimationAsyncData() for new async baking
 
 	UBakedAnimKeyFrames* GetBakedFrames(int laneIdx = 0);
 	FTransform GetStartTransform(int laneIdx, bool bNeedAlignmentFix) const;
@@ -266,10 +266,13 @@ public:
 
 private:
 	friend class AITwinPathAnimTool;
-	static void BakeAnimationAsyncData(std::shared_ptr<FAnimPathRebakeData> Data);
+	/// Prepare lanes on a worker, query ground on the game thread, and complete on the game thread
+	/// after all lane results are ready. Completion may return stale data; the caller checks Version.
+	static void BakeAnimationAsyncData(std::shared_ptr<FAnimPathRebakeData> Data, TFunction<void()> OnComplete);
 	void SetAsyncBakingData(const std::shared_ptr<FAnimPathRebakeData>& Data);
 	void ClearAsyncBakingData(const std::shared_ptr<FAnimPathRebakeData>& Data);
 	void CancelAsyncBaking();
+	void FinalizeAsyncBaking(const TArray<FAnimPathLaneData>& LanesData);
 };
 
 UCLASS()

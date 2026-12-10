@@ -156,7 +156,8 @@ namespace ITwin
 		TObjectPtr<UStaticMesh> StaticMesh = MeshComponent.GetStaticMesh();
 		if (!StaticMesh)
 		{
-			ensureMsgf(false, TEXT("orphan mesh component"));
+			BE_LOGE("ITwinMaterial", "Cannot change material of an orphan mesh component");
+			BE_ISSUE("orphan mesh component");
 			return nullptr;
 		}
 
@@ -182,6 +183,12 @@ namespace ITwin
 				BaseMaterial,
 				nullptr,
 				StaticMaterial.MaterialSlotName);
+		if (!NewMaterialInstance)
+		{
+			BE_LOGE("ITwinMaterial", "Cannot create dynamic material instance");
+			BE_ISSUE("cannot create dynamic material instance");
+			return nullptr;
+		}
 		if (SrcMaterialInstance)
 		{
 			NewMaterialInstance->CopyParameterOverrides(SrcMaterialInstance);

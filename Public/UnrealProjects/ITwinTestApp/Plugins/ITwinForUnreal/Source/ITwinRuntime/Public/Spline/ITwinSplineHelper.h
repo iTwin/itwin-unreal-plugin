@@ -39,6 +39,11 @@ class FITwinTilesetAccess;
 class UITwinSplineHelper2DWidgetImpl;
 enum class EITwinAnimPathShaderScalarParam : uint8;
 
+namespace ITwin
+{
+	void AppendSplineHelpers(TArray<const AActor*>& OutActors, const UWorld* World, std::optional<EITwinSplineUsage> const& RestrictToUsage = std::nullopt);
+}
+
 //! This class is used to edit a spline.
 //! It handles the synchronization of points between a USplineComponent (to which instances
 //! of UStaticMeshComponent and USplineMeshComponent are attached for the display) and an

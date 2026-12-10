@@ -17,6 +17,7 @@
 #include <Templates/PimplPtr.h>
 #include <Spline/ITwinSplineHelper.h>
 #include <PathAnimation/ITwinAnimPathHelper.h>
+#include <AnimTimeline/ITwinInstanceTargetKey.h>
 
 #include <ITwinRuntime/Private/Compil/BeforeNonUnrealIncludes.h>
 	#include <glm/ext/matrix_double3x3.hpp>
@@ -152,6 +153,23 @@ public:
 	void SetPathAnimManager(const std::shared_ptr<AdvViz::SDK::IPathAnimManager>& InPathAnimManager);
 
 	void SetArticulatedVehiclesConnector(AITwinAVConnector* AVConnector);
+
+	//! Broadcast each time the instances of a path have been (re)created or redistributed, e.g. after
+	//! the animation was recomputed. Instances may have been reused in another lane or removed.
+	DECLARE_MULTICAST_DELEGATE_OneParam(FAnimPathRepopulatedEvent, FAnimPathIdentifier);
+	FAnimPathRepopulatedEvent AnimPathRepopulatedEvent;
+
+	//! Describes the given instance (lane, asset, rank in the lane at TimelineTime) if it is animated
+	//! by a path. \return False if the instance does not belong to a path animation.
+	bool MakeInstanceTargetKey(AITwinPopulation& Population, int32 InstanceIndex, float TimelineTime,
+		FITwinInstanceTargetKey& OutKey) const;
+
+	//! Finds the instance matching the key after a recomputation. Priorities: same lane, then same
+	//! asset, then closest rank in the lane (ranked at Key.CaptureTime). Falls back to the closest
+	//! lane if the lane no longer exists.
+	//! \return False if the path no longer has any instance.
+	bool ResolveInstanceTargetKey(FITwinInstanceTargetKey const& Key, AITwinPopulation*& OutPopulation,
+		int32& OutInstanceIndex) const;
 
 	// Manage synchronization of animation playback with the camera timeline
 	DECLARE_DELEGATE_RetVal(TOptional<float>, FGetTimelineFixedTime);

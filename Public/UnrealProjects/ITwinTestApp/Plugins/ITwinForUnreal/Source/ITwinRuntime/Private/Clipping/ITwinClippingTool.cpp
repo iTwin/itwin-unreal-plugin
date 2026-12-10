@@ -80,11 +80,6 @@ void AITwinClippingTool::ConnectPopulationTool(AITwinPopulationTool* PopulationT
 	}
 }
 
-void AITwinClippingTool::OnSceneLoaded(bool bSuccess)
-{
-	Impl->OnSceneLoaded(bSuccess);
-}
-
 void AITwinClippingTool::ConnectSplineTool(AITwinSplineTool* SplineTool)
 {
 	Impl->SetSplineTool(SplineTool);
@@ -108,7 +103,7 @@ void AITwinClippingTool::ConnectPersistenceManager(AITwinDecorationHelper* Decor
 	{
 		return;
 	}
-	DecorationHelper->OnSceneLoaded.AddUniqueDynamic(this, &AITwinClippingTool::OnSceneLoaded);
+	DecorationHelper->OnSceneLoaded.AddUniqueDynamic(Impl.Get(), &UITwinClippingToolImpl::OnSceneLoaded);
 
 	// New persistence management based on Scene API.
 	if (ensure(Impl->Persistence))
@@ -455,10 +450,13 @@ void AITwinClippingTool::OnActivatePicking(bool bActivate)
 			Impl->ShowOnlyProxiesOfType(CurrentSelection->first, /*bIsolationMode*/true);
 		else
 			Impl->SetAllEffectProxiesVisibility(true);
+		// Enable collision for cutout proxies, so that hovering and selection can work.
+		AITwinPopulation::EnableCollisions(GetWorld(), std::nullopt, true);
 	}
 	else
 	{
 		Impl->HideAllEffectProxies();
+		AITwinPopulation::EnableCollisions(GetWorld(), std::nullopt, false);
 	}
 }
 
@@ -638,6 +636,8 @@ void AITwinClippingTool::Deactivate()
 	ActivationEvent.Broadcast(false);
 
 	Impl->HideAllEffectProxies();
+
+	AITwinPopulation::EnableCollisions(GetWorld(), std::nullopt, false);
 }
 
 bool AITwinClippingTool::HasEffectListListener() const

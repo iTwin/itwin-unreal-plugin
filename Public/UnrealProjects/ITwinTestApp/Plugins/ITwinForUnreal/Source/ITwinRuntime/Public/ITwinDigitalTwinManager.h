@@ -236,17 +236,6 @@ public:
 		BlueprintCallable)
 	void SetAutoLoadAllComponents(bool bInAutoLoadAllComponents);
 
-	//! Start loading the decoration attached to this iTwin, if any.
-	UFUNCTION(Category = "iTwin",
-		CallInEditor,
-		BlueprintCallable)
-	void LoadDecoration();
-
-	//! Posts a request to start saving the decoration attached to this iTwin, if any.
-	UFUNCTION(Category = "iTwin",
-		BlueprintCallable)
-	void SaveDecoration();
-
 	//! Returns true if the geo-location of the scene has been set (either from a loaded layer or from the
 	//! scene itself).
 	bool IsGeoLocationSet() const;

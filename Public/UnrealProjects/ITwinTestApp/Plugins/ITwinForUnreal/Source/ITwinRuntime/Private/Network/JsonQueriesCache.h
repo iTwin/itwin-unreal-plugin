@@ -87,14 +87,12 @@ public:
 	bool IsUnitTesting() const;
 	/// Actually initializes the cache for your "session"
 	[[nodiscard]] bool Initialize(FString CacheFolder, EITwinEnvironment const Environment,
-		FString const& DisplayName, bool const bIsRecordingForSimulation = false,
-		bool const bUnitTesting = false);
+		FString const& DisplayName, bool const bUnitTesting = false);
 	/// Reset to uninitialized state (as if just default-constructed), clearing memory in the process
 	/// (but not the disk folder! see ClearFromDisk). Must be called by an owner UObject when it is about to
 	/// become garbage-collectable, for example in AActor::EndPlay, because when the owner's destructor will
 	/// be called, it may be too late already to use the static(!) data in the cache implementation details.
 	void Uninitialize();
-	[[nodiscard]] bool LoadSessionSimulation(FString const& SimulateFromFolder);
 	/// Deletes the filesystem folder containing the cache data
 	void ClearFromDisk();
 	FString CacheFolder() const;
@@ -126,9 +124,7 @@ public:
 
 	/// Save the response to an Unreal Http query in the cache
 	/// \parameter CompletedRequest Request for which we just obtained a response
-	/// \parameter QueryTimestamp Only relevant for bIsRecordingForSimulation. TODO_GCO: Could use RequestID
-	///		instead except that it's practical for inspection to have files with "simple" names made from 
-	///		integers like "00000004_res_00000002.json" instead of using GUIDs
+	/// \parameter QueryTimestamp Just an integer related to queries ordering, no particular relevance
 	void Write(FHttpRequestPtr const& CompletedRequest, FHttpResponsePtr const Response,
 		ITwinHttp::ConnectionSuccess bConnectedSuccessfully, int const QueryTimestamp = -1);
 	void Write(AdvViz::SDK::ITwinAPIRequestInfo const& CompletedRequest, FString const& QueryResult,

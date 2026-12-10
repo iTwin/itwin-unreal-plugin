@@ -59,6 +59,12 @@ public:
 	/// Check if there are cutouts loaded from the Scene API.
 	bool DoesLoadedSceneContainCutouts() const;
 
+#if WITH_TESTS
+	/// Global option (meant for tests): when >= 0, the transformations sent to the Scene API are rounded
+	/// to this number of decimals. -1 (default) disables rounding.
+	static void SetTransformRoundingDecimals(int32 NumDecimals);
+#endif
+
 private:
 	bool CheckPersistenceMgr() const;
 	std::shared_ptr<AdvViz::SDK::IScenePersistence> GetScene() const;

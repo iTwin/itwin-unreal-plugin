@@ -1172,6 +1172,8 @@ void UITwinSynchro4DSchedules::TickSchedules(float DeltaSeconds)
 				// 'coz usually it's already done in the wrap-up batch of 4D queries
 				// Now done _before_ what's below to avoid raising bNeedFinalizeTimelines a second time
 				OnQueryLoopStatusChange(false);
+				// Called in SchedulesImport too but if metadata not DLd, nothing happened:
+				ClearCacheWithConfirmation(/*bRequestsCacheOnly ie not json:*/true);
 				bool unused;
 				Impl->CheckFinalizeScheduleLoading(DeltaSeconds, unused, unused);
 			}
@@ -1491,10 +1493,10 @@ void UITwinSynchro4DSchedules::SetReplaySpeed(FTimespan NewReplaySpeed)
 
 void UITwinSynchro4DSchedules::ClearCacheOnlyThis()
 {
-	ClearCacheWithConfirmation();
+	ClearCacheWithConfirmation(false);
 }
 
-bool UITwinSynchro4DSchedules::ClearCacheWithConfirmation()
+bool UITwinSynchro4DSchedules::ClearCacheWithConfirmation(bool bRequestsCacheOnly)
 {
 	AITwinIModel* IModel = Cast<AITwinIModel>(GetOwner());
 	if (!IModel) {
@@ -1513,6 +1515,8 @@ bool UITwinSynchro4DSchedules::ClearCacheWithConfirmation()
 			{
 				return IFileManager::Get().DeleteDirectory(*CacheName, /*requireExists*/false, /*recurse*/true);
 			}
+			if (bRequestsCacheOnly)
+				return true;
 			// Could be the full schedule cached as json, which we should delete as well:
 			// (in that case, normally the folder does not exist)
 			// DO NOT delete both folder above and json, because this is called just after saving a just received
@@ -1579,9 +1583,7 @@ void UITwinSynchro4DSchedules::PostEditChangeProperty(FPropertyChangedEvent& Pro
 		Impl->Animator.OnMaskOutNonAnimatedElements();
 		SetNeedForcedShadowUpdate(GetOwner());
 	}
-	else if (Name == GET_MEMBER_NAME_CHECKED(UITwinSynchro4DSchedules, DebugRecordSessionQueries)
-		  || Name == GET_MEMBER_NAME_CHECKED(UITwinSynchro4DSchedules, DebugSimulateSessionQueries)
-		  || Name == GET_MEMBER_NAME_CHECKED(UITwinSynchro4DSchedules, bDisableCaching))
+	else if (Name == GET_MEMBER_NAME_CHECKED(UITwinSynchro4DSchedules, bDisableCaching))
 	{
 		ResetSchedules();
 	}

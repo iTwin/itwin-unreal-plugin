@@ -180,7 +180,7 @@ public:
 	void QueryIModel(FString iTwinId, FString iModelId, FString ChangesetId, FString ECSQLQuery, int Offset,
 					 int Count);
 	AdvViz::SDK::ITwinAPIRequestInfo InfosToQueryIModel(FString iTwinId, FString iModelId,
-		FString ChangesetId, FString ECSQLQuery, int Offset, int Count);
+		FString ChangesetId, FString ECSQLQuery, int Offset, int Count) const;
 	void QueryIModelRows(FString iTwinId, FString iModelId, FString ChangesetId,
 		FString ECSQLQuery, int Offset, int Count, std::function<void(HttpRequestID)>&& NotifyRequestID,
 		std::function<void(const AdvViz::expected<AdvViz::SDK::Http::Response, std::string>&)>&& onFinished = {},
@@ -360,6 +360,9 @@ public:
 
 	static void SetupTestMode(EITwinEnvironment Env, FString const& TokenFileSuffix);
 #endif
+
+protected:
+	virtual void BeginDestroy() override;
 
 
 private:

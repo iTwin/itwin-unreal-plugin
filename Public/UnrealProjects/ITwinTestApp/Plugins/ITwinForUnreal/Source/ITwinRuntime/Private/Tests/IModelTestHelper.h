@@ -31,17 +31,26 @@ struct FIModelTestOptions
 	bool bDiscoverExport = false;
 	bool bDiscoverDefaultScene = false;
 	bool bAutoLoadSavedViews = false;
+	bool bAutoRefreshChangesets = false;
 };
 
 class FIModelTestHelper
 {
 public:
+	struct FLoadingInput
+	{
+		FITwinExportInfo IModelInfo;
+		FString SceneId;
+		std::filesystem::path RelativeCacheFolder;
+		std::string ServerShortname; // for logging purposes only
+	};
 	struct FIModelLoadingResult
 	{
 		TObjectPtr<AITwinIModel> IModel;
 		TObjectPtr<AITwinDecorationHelper> DecoHelper;
 		bool bShouldLoadScene = false;
 		std::unique_ptr<FITwinFileBasedMockServer> MockServer;
+		std::string ServerShortname; // for logging purposes only
 
 		std::unique_ptr<Be::CleanUpGuard> CleanupGuard;
 
@@ -56,9 +65,7 @@ public:
 	//! \param SceneId The scene ID to load. If empty, the default scene will be loaded.
 	//! \param bEnableRendering If true, a camera and a light will be added to the world to enable rendering.
 	static FIModelLoadingResult InitiateIModelLoading(UWorld* World,
-		FITwinExportInfo const& IModelInfo,
-		std::filesystem::path const& InRelativeCacheFolder,
-		FString const& SceneId,
+		FLoadingInput const& InLoadingInput,
 		FOptions const& Options = {});
 };
 

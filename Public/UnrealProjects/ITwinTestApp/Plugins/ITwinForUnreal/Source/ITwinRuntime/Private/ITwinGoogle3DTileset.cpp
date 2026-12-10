@@ -113,8 +113,8 @@ public:
 	// Persistence
 	void FindPersistenceMgr();
 	void OnSceneLoaded(bool bSuccess);
-	bool LoadGeoLocationFromDeco(std::array<double, 3> const& latLongHeight);
-	void SetGeoLocation(std::array<double, 3> const& latLongHeight);
+	bool LoadGeoLocationFromDeco(FCartographicOrigin const& Origin);
+	void SetGeoLocation(FCartographicOrigin const& Origin);
 
 	// Credits display scale.
 	void SetCreditsWidgetDisplayScale(float InScale);
@@ -142,41 +142,41 @@ void AITwinGoogle3DTileset::FImpl::OnSceneLoaded(bool bSuccess)
 		auto const ss = PersistenceMgr->GetSceneSettings();
 		if (ss.geoLocation.has_value())
 		{
-			bHasLoadedGeoLocationFromDeco = LoadGeoLocationFromDeco(*ss.geoLocation);
+			bHasLoadedGeoLocationFromDeco = LoadGeoLocationFromDeco(
+				AdvViz::SDK::FromSceneAPIGeoLocation(*ss.geoLocation));
 		}
 	}
 }
 
-bool AITwinGoogle3DTileset::FImpl::LoadGeoLocationFromDeco(std::array<double, 3> const& latLongHeight)
+bool AITwinGoogle3DTileset::FImpl::LoadGeoLocationFromDeco(FCartographicOrigin const& Origin)
 {
 	auto GeoRef = Owner.GetGeoreference();
 	if (!ensure(GeoRef))
 	{
 		return false;
 	}
-	GeoRef->SetOriginLatitude(latLongHeight[0]);
-	GeoRef->SetOriginLongitude(latLongHeight[1]);
-	GeoRef->SetOriginHeight(latLongHeight[2]);
+	GeoRef->SetOriginLongitudeLatitudeHeight(FVector(
+		Origin.longitude,
+		Origin.latitude,
+		Origin.height
+	));
 	return true;
 }
 
-void AITwinGoogle3DTileset::FImpl::SetGeoLocation(std::array<double, 3> const& latLongHeight)
+void AITwinGoogle3DTileset::FImpl::SetGeoLocation(FCartographicOrigin const& Origin)
 {
-	auto&& Geoloc = FITwinGeolocation::Get(*Owner.GetWorld());
-	if (Geoloc->GeoReference->GetOriginPlacement() == EOriginPlacement::TrueOrigin)
-	{
-		// First time we initialize the common geo-reference
-		Geoloc->GeoReference->SetOriginPlacement(EOriginPlacement::CartographicOrigin);
-		// update decoration geo-reference
-		AITwinDecorationHelper* DecoHelper = Cast<AITwinDecorationHelper>(UGameplayStatics::GetActorOfClass(Owner.GetWorld(), AITwinDecorationHelper::StaticClass()));
-		if (DecoHelper)
-			DecoHelper->SetDecoGeoreference(FVector(latLongHeight[0], latLongHeight[1], latLongHeight[2]));
-	}
+	UWorld* World = Owner.GetWorld();
+	if (!ensure(World))
+		return;
 
-	Geoloc->GeoReference->SetOriginLatitude(latLongHeight[0]);
-	Geoloc->GeoReference->SetOriginLongitude(latLongHeight[1]);
-	Geoloc->GeoReference->SetOriginHeight(latLongHeight[2]);
-	Geoloc->bNeedElevationEvaluation = false;
+	FITwinCartographicLocation const Location{
+		.Latitude = Origin.latitude,
+		.Longitude = Origin.longitude,
+		.Height = Origin.height
+	};
+
+	auto&& Geoloc = FITwinGeolocation::Get(*World);
+	Geoloc->SetCartographicLocation(*World, Location);
 
 	// Manage persistence
 	if (!PersistenceMgr)
@@ -186,9 +186,10 @@ void AITwinGoogle3DTileset::FImpl::SetGeoLocation(std::array<double, 3> const& l
 	if (IsValid(PersistenceMgr))
 	{
 		auto ss = PersistenceMgr->GetSceneSettings();
-		if (ss.geoLocation != latLongHeight)
+		auto const LatLongHeight = AdvViz::SDK::ToSceneAPIGeoLocation(Origin);
+		if (ss.geoLocation != LatLongHeight)
 		{
-			ss.geoLocation = latLongHeight;
+			ss.geoLocation = LatLongHeight;
 			PersistenceMgr->SetSceneSettings(ss);
 		}
 	}
@@ -408,9 +409,11 @@ AITwinGoogle3DTileset* AITwinGoogle3DTileset::MakeInstance(UWorld& World,
 			if (!Tileset->Impl->bHasLoadedGeoLocationFromDeco)
 			{
 				// By default, use Exton's coordinates
-				GeoRef->SetOriginLatitude(40.0325817);
-				GeoRef->SetOriginLongitude(-75.6274583);
-				GeoRef->SetOriginHeight(94.0);
+				GeoRef->SetOriginLongitudeLatitudeHeight(FVector(
+					-75.6274583,
+					40.0325817,
+					94.0
+				));
 				Geoloc->bNeedElevationEvaluation = false;
 			}
 		}
@@ -526,10 +529,10 @@ void AITwinGoogle3DTileset::SetTilesetQuality(float Value)
 	}
 }
 
-void AITwinGoogle3DTileset::SetGeoLocation(std::array<double, 3> const& latLongHeight)
+void AITwinGoogle3DTileset::SetGeoLocation(FCartographicOrigin const& Origin)
 {
 	ensureMsgf(!IsGeoLocationLocked(), TEXT("geo-location is locked!"));
-	Impl->SetGeoLocation(latLongHeight);
+	Impl->SetGeoLocation(Origin);
 }
 
 void AITwinGoogle3DTileset::LockGeoLocation(bool bLockEdition)

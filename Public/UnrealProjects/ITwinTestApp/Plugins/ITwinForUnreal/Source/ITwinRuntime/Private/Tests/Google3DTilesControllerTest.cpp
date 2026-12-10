@@ -276,7 +276,7 @@ bool FGoogle3DTilesControllerSaveTest::RunTest(FString const& /*Parameters*/)
 		return false;
 
 	Controller->Toggle3DMapVisibility(true);
-	Controller->GeolocationFromUIValue = std::array<double, 3>{ 1., 2., 3. };
+	Controller->GeolocationFromUIValue = AdvViz::SDK::CartographicOrigin{ 1., 2., 3. };
 
 	// There is no AITwinDecorationHelper in this world: Save() bails out immediately and must
 	// not even query the UI.

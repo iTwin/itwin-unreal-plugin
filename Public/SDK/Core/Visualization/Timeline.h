@@ -25,6 +25,17 @@ namespace AdvViz::SDK
 	{
 	public:
 		// note: the data are directly streamed to/from decoration server 
+		//! Camera placement relative to the instance followed by the clip, when the key-frame was
+		//! created while following one. Stored next to the world transform (which is always kept),
+		//! so that breaking the follow link does not lose the camera motion.
+		//! Expressed in the instance frame, in Unreal units (cm) and axes, since it is only used at runtime.
+		//! TODO: not persisted yet (ignored by the scene persistence), convert to SDK conventions when it is.
+		struct FollowOffsetData
+		{
+			double translation[3] = { 0., 0., 0. };
+			//! Quaternion (x, y, z, w).
+			double rotation[4] = { 0., 0., 0., 1. };
+		};
 		struct CameraData
 		{
 			dmat3x4 transform = { 1., 0., 0., 0.,
@@ -33,6 +44,8 @@ namespace AdvViz::SDK
 			std::optional<double> fov; // in radians
 			std::optional<double> aspectRatio;
 			bool isPause = false;
+			//! See FollowOffsetData. Not set when the key-frame was not created while following.
+			std::optional<FollowOffsetData> followOffset;
 			//! Set when the key-frame was loaded from a View3d carrying only
 			//! up/direction/position: the 'right' column depends on the georeference
 			//! handedness, which is unknown at parse time. Resolved by

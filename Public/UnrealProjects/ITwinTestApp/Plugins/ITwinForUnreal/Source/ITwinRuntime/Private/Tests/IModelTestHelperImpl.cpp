@@ -40,11 +40,17 @@ FIModelTestHelperImpl::~FIModelTestHelperImpl()
 #if WITH_EDITOR
 	// Cleanup cannot be called here as it calls virtual functions (BindEvents/UnBindEvents) that may have
 	// been overridden in derived classes.
-	BE_ASSERT(!IModelLoadingResult.MockServer && !TestCallback
+	BE_ASSERT(!IModelLoadingResult.MockServer && CountExecutableCallbacks() == 0
 		&& !IModelLoadingResult.IModel
-		&& !bHasPushedAllowTickInEditor,
+		&& !TickInEditorScope.IsSet(),
 		"Cleanup() should have been called before destroying this object.");
 #endif
+}
+
+size_t FIModelTestHelperImpl::CountExecutableCallbacks() const
+{
+	return std::count_if(TestCallbacks.begin(), TestCallbacks.end(),
+		[](auto const& Callback) { return (bool)Callback; });
 }
 
 bool FIModelTestHelperImpl::Init(FIModelTestOptions const& Options /*= {}*/)
@@ -58,17 +64,17 @@ bool FIModelTestHelperImpl::Init(FIModelTestOptions const& Options /*= {}*/)
 
 	// We need actors to tick in Editor (IModel, Cesium tileset...), otherwise the test will time out because
 	// the tileset will not be loaded.
-	pushAllowTickInEditor();
-	bHasPushedAllowTickInEditor = true;
+	TickInEditorScope.Emplace();
 
 	AsyncCallback = std::make_shared<FIOAsyncCallback>(*this);
 
-	FITwinExportInfo ExportInfo;
-	FString SceneId;
-	std::filesystem::path RelativeCacheFolder;
-	FillTestInfo(ExportInfo, SceneId, RelativeCacheFolder, CurrentOptions);
+	FLoadingInput LoadingInput;
+	FillTestInfo(LoadingInput, CurrentOptions);
+
+	AsyncCallback->NameForLogging = LoadingInput.ServerShortname + " test";
 
 	// Clean the 4D cache folders for current iModel, if requested.
+	FITwinExportInfo const& ExportInfo = LoadingInput.IModelInfo;
 	if (!Options.bDisableSynchro4DAutoLoad && Options.bCleanSynchro4DCache)
 	{
 		FString const ResolvedChangeset = ExportInfo.ChangesetId == TEXT("latest")
@@ -80,9 +86,7 @@ bool FIModelTestHelperImpl::Init(FIModelTestOptions const& Options /*= {}*/)
 	UWorld* const World = FITwinAPITestHelperBase::GetTestWorld();
 
 	IModelLoadingResult = FIModelTestHelper::InitiateIModelLoading(World,
-		ExportInfo,
-		RelativeCacheFolder,
-		SceneId,
+		LoadingInput,
 		CurrentOptions);
 
 	// Beware the same iTwin can be used in multiple tests, so we need to check if the scene should be loaded
@@ -112,6 +116,16 @@ FString FIModelTestHelperImpl::GetMockServerUrl() const
 #endif
 }
 
+void FIModelTestHelperImpl::RedirectMockServerResponse(std::string const& RequestHash, std::string const& NewHash)
+{
+#if WITH_EDITOR
+	if (IModelLoadingResult.MockServer)
+	{
+		IModelLoadingResult.MockServer->RedirectResponse(RequestHash, NewHash);
+	}
+#endif
+}
+
 void FIModelTestHelperImpl::Cleanup()
 {
 	UnBindEvents();
@@ -119,7 +133,8 @@ void FIModelTestHelperImpl::Cleanup()
 #if WITH_EDITOR
 	IModelLoadingResult.CleanupGuard.reset();
 
-	TestCallback = {};
+	std::vector<CallbackFunc>().swap(TestCallbacks);
+	TestCallbackIndex = 0;
 
 	if (IModelLoadingResult.IModel)
 	{
@@ -131,25 +146,14 @@ void FIModelTestHelperImpl::Cleanup()
 	// that may be running in parallel (see FITwinMockServerBase::HasRunningInstance).
 	IModelLoadingResult.StopMockServer();
 
-	if (bHasPushedAllowTickInEditor)
-	{
-		popAllowTickInEditor();
-		bHasPushedAllowTickInEditor = false;
-	}
-#endif
-}
-
-int32 FIModelTestHelperImpl::ExpectedLoadEvents() const
-{
-	return 2 /*iModel loaded + scene mapping filled*/
-		+ (bShouldLoadScene ? 1 : 0)
-		+ (CurrentOptions.bAutoLoadSavedViews ? 1 : 0);
+	TickInEditorScope.Reset();
+#endif // WITH_EDITOR
 }
 
 void FIModelTestHelperImpl::OnLoadEventReceived()
 {
 	LoadEventsReceived++;
-	if (LoadEventsReceived == ExpectedLoadEvents())
+	if (LoadEventsReceived == ExpectedLoadEvents(TestCallbackIndex))
 	{
 		ExecuteTestCallback();
 
@@ -160,17 +164,35 @@ void FIModelTestHelperImpl::OnLoadEventReceived()
 
 void FIModelTestHelperImpl::ExecuteTestCallback()
 {
-	if (TestCallback)
+	if (TestCallbackIndex < TestCallbacks.size())
 	{
-		TestCallback();
-		// Reset the callback to avoid calling it again. It also prevents GC issues if the callback captures
-		// a UObject through a TStrongObjectPtr (see UDigitalTwinManagerTestHelper).
-		TestCallback = {};
+		CallbackFunc& TestCallback = TestCallbacks[TestCallbackIndex];
+		if (TestCallback)
+		{
+			TestCallback();
+			// Reset the callback to avoid calling it again. It also prevents GC issues if the callback captures
+			// a UObject through a TStrongObjectPtr (see UDigitalTwinManagerTestHelper).
+			TestCallback = {};
+		}
+		TestCallbackIndex++;
+
+		if (TestCallbackIndex < TestCallbacks.size())
+		{
+			// Reset the load events counter for the next callback.
+			LoadEventsReceived = 0;
+		}
 	}
 }
 
 void FIModelTestHelperImpl::CleanupIfDone()
 {
+	if (TestCallbackIndex < TestCallbacks.size())
+	{
+		if (ensure(LoadEventsReceived < ExpectedLoadEvents(TestCallbackIndex)))
+			return;
+
+		BE_ISSUE("No load events to receive. The next callback would never be executed - abort.");
+	}
 	if (!AsyncCallback || AsyncCallback->IsDone())
 	{
 		Cleanup();

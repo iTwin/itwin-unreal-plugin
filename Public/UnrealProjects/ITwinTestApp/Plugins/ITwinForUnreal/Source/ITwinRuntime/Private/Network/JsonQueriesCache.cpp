@@ -366,7 +366,6 @@ void FJsonQueriesCache::Uninitialize()
 	Impl->PathBase.Empty();
 	QueriesCache::FCacheMap Tmp;
 	Impl->CacheMap.swap(Tmp);
-	Impl->bIsRecordingForSimulation = false;
 	Impl->RecorderTimestamp = 0;
 }
 
@@ -378,8 +377,7 @@ void FJsonQueriesCache::ClearFromDisk()
 }
 
 bool FJsonQueriesCache::Initialize(FString CacheFolder, EITwinEnvironment const Environment,
-	FString const& DisplayName, bool const InbIsRecordingForSimulation/*= false*/,
-	bool const bUnitTesting/*= false*/)
+	FString const& DisplayName, bool const bUnitTesting/*= false*/)
 {
 	Impl->bIsUnitTesting = bUnitTesting;
 	FPaths::NormalizeDirectoryName(CacheFolder);
@@ -401,7 +399,6 @@ bool FJsonQueriesCache::Initialize(FString CacheFolder, EITwinEnvironment const 
 	else
 		return false; // error already logged
 
-	Impl->bIsRecordingForSimulation = InbIsRecordingForSimulation;
 	ensure(Impl->PathBase.IsEmpty() || Impl->PathBase == CacheFolder);
 	if (!IFileManager::Get().DirectoryExists(*CacheFolder)
 		&& !ensure(IFileManager::Get().MakeDirectory(*CacheFolder, /*recurse*/true)))
@@ -435,26 +432,6 @@ FJsonQueriesCache::~FJsonQueriesCache()
 {
 	if (Impl->Manager) // this case happens when in Editor only (not PIE) then closing Unreal
 		Uninitialize();
-}
-
-bool FJsonQueriesCache::LoadSessionSimulation(FString const& SimulateFromFolder)
-{
-	ITwinHttp::FLock Lock(Impl->Mutex);
-	if (!IsValid()) // may have been uninit from another thread
-		return false;
-	Impl->PathBase = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
-	if (ensure(IFileManager::Get().DirectoryExists(*Impl->PathBase)
-		&& IFileManager::Get().DirectoryExists(*(Impl->PathBase += SimulateFromFolder))))
-	{
-		QueriesCache::FReplayMap ReplayMap;
-		FString ParseError;
-		QueriesCache::FRecordDirIterator DirIter(Impl->CacheMap, &ReplayMap, ParseError);
-		if (IFileManager::Get().IterateDirectory(*Impl->PathBase, DirIter))
-			return true;
-		BE_LOGE("ITwinQuery", "Error parsing simulation data from " << TCHAR_TO_UTF8(*SimulateFromFolder)
-			<< ": " << TCHAR_TO_UTF8(*ParseError));
-	}
-	return false;
 }
 
 void FJsonQueriesCache::Write(AdvViz::SDK::ITwinAPIRequestInfo const& CompletedRequest,
@@ -527,13 +504,7 @@ void FJsonQueriesCache::Write(TSharedRef<FJsonObject>& JsonObj, int const Respon
 	ITwinHttp::FLock Lock(Impl->Mutex);
 	if (!IsValid()) // may have been uninit from another thread
 		return;
-	if (Impl->bIsRecordingForSimulation)
-	{
-		ensure(QueryTimestamp != -1);
-		JsonObj->SetNumberField(TEXT("toQuery"), QueryTimestamp);
-	}
-	else 
-		ensure(bRequestSucceeded); // we shouldn't write unsuccessful replies in the cache...
+	ensure(bRequestSucceeded); // we shouldn't write unsuccessful replies in the cache...
 	JsonObj->SetBoolField(TEXT("connectedSuccessfully"), bConnectedSuccessfully.value());
 	JsonObj->SetNumberField(TEXT("responseCode"), ResponseCode);
 	FString JsonString;
@@ -555,10 +526,7 @@ void FJsonQueriesCache::Write(TSharedRef<FJsonObject>& JsonObj, int const Respon
 		}
 		else check(false);
 	}
-	FString const Path = FPaths::Combine(Impl->PathBase,
-		Impl->bIsRecordingForSimulation
-			? FString::Printf(TEXT("%08d_res_%08d.json"), Impl->RecorderTimestamp, QueryTimestamp)
-			: FString::Printf(TEXT("%08d.json"), Impl->RecorderTimestamp));
+	FString const Path = FPaths::Combine(Impl->PathBase, FString::Printf(TEXT("%08d.json"), Impl->RecorderTimestamp));
 	++Impl->RecorderTimestamp;
 	if (FFileHelper::SaveStringToFile(JsonString, *Path, FFileHelper::EEncodingOptions::ForceUTF8))
 	{
@@ -596,11 +564,6 @@ void FJsonQueriesCache::ToJson(AdvViz::SDK::ITwinAPIRequestInfo const& Req, TSha
 	ITwinHttp::FLock Lock(Impl->Mutex);
 	if (!IsValid())
 		return;
-	if (Impl->bIsRecordingForSimulation)
-	{
-		// see the other ToJson below, could factorize the Headers part with a template func...
-		ensureMsgf(false, TEXT("Unimplemented"));
-	}
 }
 
 void FJsonQueriesCache::ToJson(FHttpRequestPtr const& Req, TSharedRef<FJsonObject>& JsonObj) const
@@ -620,38 +583,6 @@ void FJsonQueriesCache::ToJson(FHttpRequestPtr const& Req, TSharedRef<FJsonObjec
 	ITwinHttp::FLock Lock(Impl->Mutex);
 	if (!IsValid())
 		return;
-	if (Impl->bIsRecordingForSimulation)
-	{
-		TArray<TSharedPtr<FJsonValue>> HeadersJson;
-		// Headers are all the same anyway so let's save only for the very first query of each session.
-		// Also, do not save Bearer token.
-		if (0 == Impl->RecorderTimestamp)
-		{
-			for (auto&& Header : Req->GetAllHeaders())
-			{
-				static const FString BEARER = TEXT("bearer ");
-				static const FString AUTH = TEXT("authorization:");
-				int32 const BearerFound = Header.Find(BEARER);
-				if (INDEX_NONE != BearerFound)
-				{
-					Header.LeftInline(BearerFound + BEARER.Len());
-					Header += TEXT(" _bearer token expurgated from json_");
-				}
-				else
-				{
-					int32 const AuthFound = Header.Find(AUTH);
-					if (INDEX_NONE != AuthFound)
-					{
-						Header.LeftInline(AuthFound + AUTH.Len());
-						Header += TEXT(" _authorization expurgated from json_");
-					}
-				}
-				HeadersJson.Add(MakeShared<FJsonValueString>(Header));
-			}
-		}
-		if (!HeadersJson.IsEmpty())
-			JsonObj->SetArrayField(TEXT("headers"), HeadersJson);
-	}
 }
 
 void FJsonQueriesCache::RecordQuery(FHttpRequestPtr const& Request)

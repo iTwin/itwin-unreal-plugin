@@ -192,6 +192,11 @@ public:
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
 	int32 GetSelectedInstanceIndex() const;
 
+	double GetSelectedInstanceGizmoRadius() const;
+	TOptional<double> GetSelectedInstanceGizmoTopOffset() const;
+	//! Returns the selected instance's horizontal bounding footprint in world space.
+	bool GetSelectedInstanceGizmoFootprint(TArray<FVector>& OutCorners) const;
+
 	UFUNCTION(Category = "iTwin", BlueprintCallable)
 	void SetSelectedPopulation(AITwinPopulation* population);
 
@@ -454,9 +459,11 @@ public:
 	std::string GetCurrentPopulationGroup() const;
 	void ChangeCustomPopulationGroupName(const std::string& OldName, const std::string& NewName);
 	std::vector<std::string> GetCustomPopulationGroupsList(bool bIncludeEmptyGroups) const;
+	bool IsCustomOrDefaultPopulationGroup(const AdvViz::SDK::RefID& groupId) const;
 	bool IsCustomPopulationGroup(const AdvViz::SDK::RefID& groupId) const;
 	void ZoomOnPopulationGroup(const std::string& groupName);
 	void RemovePopulationGroup(const std::string& groupName);
+	bool IsPopulationGroupEmpty(const std::string& groupName) const;
 	bool IsPopulationGroupVisible(const std::string& groupName) const;
 	void SetPopulationGroupVisible(const std::string& groupName, bool visible);
 	void SetAllPopulationGroupsVisible(bool visible);
@@ -490,6 +497,8 @@ protected:
 	virtual void AbortInteractiveCreationImpl(bool bTriggeredFromITS) override;
 	virtual void ValidateInteractiveCreationImpl(bool bTriggeredFromITS) override;
 	virtual bool ShowOnlyTranslationZGizmoImpl() const override;
+	virtual bool Uses2DGizmoImpl() const override;
+	virtual FQuat GetGizmo2DAxesRotationImpl() const override;
 
 private:
 	void CleanupForWorldTeardown();
@@ -511,6 +520,8 @@ private:
 
 	UFUNCTION()
 	void BroadcastSelection();
+
+	void SetCurrentPopulationGroup(const AdvViz::SDK::RefID& groupId);
 };
 
 // ------------------------------------------

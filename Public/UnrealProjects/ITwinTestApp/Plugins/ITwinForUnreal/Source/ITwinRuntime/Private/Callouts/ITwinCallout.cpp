@@ -13,6 +13,7 @@
 #include "Kismet/KismetMathLibrary.h"
 #include "Materials/Material.h"
 #include "Components/WidgetComponent.h"
+#include <EngineUtils.h> // for TActorIterator
 
 #include <Compil/BeforeNonUnrealIncludes.h>
 #	include <map>
@@ -49,15 +50,46 @@ namespace ITwin::Callout
 
 /*static*/ bool AITwinCallout::bVRMode = false;
 
-/*static*/ void AITwinCallout::EnableVR()
+/*static*/ void AITwinCallout::EnableVR(bool bEnable /*= true*/)
 {
-	bVRMode = true;
+	bVRMode = bEnable;
 }
 
 /*static*/ void AITwinCallout::SetCustomFontObject(const UObject* InFontObject)
 {
 	ITwin::Callout::CustomFontObject = InFontObject;
 }
+
+/*static*/ int32 AITwinCallout::InteractionDisablerCount = 0;
+
+/*static*/ void AITwinCallout::EnableButtonInteractionsAllCallouts(UWorld* InWorld, bool bEnable)
+{
+	for (TActorIterator<AITwinCallout> It(InWorld); It; ++It)
+	{
+		(*It)->EnableButtonInteractions(bEnable);
+	}
+}
+
+AITwinCallout::FInteractionDisablerScope::FInteractionDisablerScope(UWorld* InWorld)
+	: World(InWorld)
+{
+	++InteractionDisablerCount;
+	if (World.IsValid() && InteractionDisablerCount == 1)
+	{
+		EnableButtonInteractionsAllCallouts(World.Get(), false);
+	}
+}
+
+AITwinCallout::FInteractionDisablerScope::~FInteractionDisablerScope()
+{
+	BE_ASSERT(InteractionDisablerCount > 0);
+	--InteractionDisablerCount;
+	if (World.IsValid() && InteractionDisablerCount == 0)
+	{
+		EnableButtonInteractionsAllCallouts(World.Get(), true);
+	}
+}
+
 
 AITwinCallout::AITwinCallout()
 {
@@ -73,6 +105,11 @@ AITwinCallout::AITwinCallout()
 	WidgetComponent->SetDrawSize(FVector2D(400.0f, 200.0f));
 	WidgetComponent->SetPivot(FVector2D(0.0f, 0.0f)); // Pivot at bottom center (pin position)
 	WidgetComponent->SetVisibility(false); // Hidden by default until BeginPlay
+}
+
+void AITwinCallout::SetUseWorldSpaceWidgets(bool bInUseWorldSpaceWidgets)
+{
+	bUseWorldSpaceWidgets = bInUseWorldSpaceWidgets;
 }
 
 void AITwinCallout::BeginPlay()
@@ -517,6 +554,7 @@ bool AITwinCallout::SetPinTexture(UTexture2D* InTexture)
 
 void AITwinCallout::EnableButtonInteractions(bool bEnable)
 {
+	bButtonInteractionsEnabled = bEnable;
 	if (OnScreen)
 	{
 		OnScreen->EnableButtonInteractions(bEnable);

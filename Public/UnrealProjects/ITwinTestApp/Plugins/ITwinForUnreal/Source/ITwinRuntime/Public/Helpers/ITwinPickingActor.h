@@ -10,6 +10,7 @@
 
 #include "CoreMinimal.h"
 #include <GameFramework/Actor.h>
+#include <Helpers/ITwinHoverOptions.h>
 #include <Helpers/ITwinPickingOptions.h>
 #include <Helpers/ITwinPickingResult.h>
 
@@ -78,7 +79,7 @@ public:
 	/// color, and remove the hover highlight from everything else. Does not select anything nor broadcast.
 	/// Meant to be called every frame while a selection tool is active (cheap when nothing changed).
 	UFUNCTION(BlueprintCallable, Category = "iTwin")
-	void HoverUnderCursor(bool bHoverElement, bool bHoverMaterial);
+	void HoverUnderCursor(FITwinHoverOptions const& Options);
 
 	/// Remove the hover highlight from all iModels.
 	UFUNCTION(BlueprintCallable, Category = "iTwin")

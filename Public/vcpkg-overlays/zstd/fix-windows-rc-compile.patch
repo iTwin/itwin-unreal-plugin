@@ -1,0 +1,11 @@
+--- a/build/cmake/lib/CMakeLists.txt	2026-11-25 10:45:25.673936700 +0100
++++ b/build/cmake/lib/CMakeLists.txt	2026-11-25 10:47:00.597493100 +0100
+@@ -126,7 +126,7 @@
+ # Split project to static and shared libraries build
+ if (ZSTD_BUILD_SHARED)
+     add_library(libzstd_shared SHARED ${Sources} ${Headers} ${PlatformDependResources})
+-    target_include_directories(libzstd_shared INTERFACE $<BUILD_INTERFACE:${PUBLIC_INCLUDE_DIRS}>)
++	target_include_directories(libzstd_shared PUBLIC $<BUILD_INTERFACE:${PUBLIC_INCLUDE_DIRS}>)
+     if (ZSTD_MULTITHREAD_SUPPORT)
+         target_compile_definitions(libzstd_shared PUBLIC ZSTD_MULTITHREAD)
+         if (UNIX)

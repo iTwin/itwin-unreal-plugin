@@ -13,3 +13,15 @@ void FFeatureEventProperties::AddProperty(const FString& key, const FString& val
 {
 	Properties.Emplace(FFeatureEventProperty(key, value));
 }
+
+FString FFeatureEventProperties::GetPropertyValue(const FString& Key) const
+{
+	for (const FFeatureEventProperty& Property : Properties)
+	{
+		if (Property.Key == Key)
+		{
+			return Property.Value;
+		}
+	}
+	return FString();
+}

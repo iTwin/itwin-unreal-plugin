@@ -153,16 +153,8 @@ namespace ITwin
 		return FString::Printf(TEXT("0x%I64x"), Elem.value());
 	}
 
-	void IncrementElementID(FString& ElemStr)
-	{
-		ITwinElementID ElementID = ITwin::ParseElementID(ElemStr);
-		ElementID++;
-		ElemStr = ITwin::ToString(ElementID);
-	}
-
 	extern bool ShouldLoadScene(FString const& ITwinID, UWorld const* World);
 	extern void LoadScene(FString const& ITwinID, UWorld* World);
-	extern void SaveScene(FString const& ITwinID, UWorld const* World);
 
 	void DestroyTilesetsInActor(AActor& Owner)
 	{
@@ -276,11 +268,11 @@ public:
 	{
 		None,
 		Load,
-		Update,
-		LoadDecoration
+		Update
 	};
 	EOperationUponAuth PendingOperation = EOperationUponAuth::None;
 	bool bAutoStartExportIfNeeded = false;
+	bool bMESAutoStartExportNeedExportId = false;
 	struct FIModelProperties
 	{
 		std::optional<FProjectExtents> ProjectExtents;
@@ -408,16 +400,84 @@ public:
 			{
 				if (!ThisIModel.IsValid())
 					return AdvViz::SDK::DelayedCall::EReturnedValue::Done;
+				// Only look for a newer changeset once the current one is fully exported, so that the
+				// regular export polling and the auto-refresh export polling never overlap.
 				if (ThisIModel->AutoRefreshChangeset()
 					&& AutoRefreshInfo.State == EAutoRefreshState::FetchLatestChangeset
+					&& ThisIModel->ExportStatus == EITwinExportStatus::Complete
 					&& ensure(ThisIModel->WebServices))
 				{
 					ThisIModel->WebServices->GetiModelLatestChangeset(ThisIModel->IModelId);
 				}
 
 				return AdvViz::SDK::DelayedCall::EReturnedValue::Repeat;
-			}, 60.0f /*TickerDelay: 60 s*/);
+			}, Owner.AutoRefreshChangesetDelaySeconds /*TickerDelay default: 60s */);
 		}
+	}
+
+	/// Whether a delayed export request, scheduled for the given changeset, is still relevant when it fires.
+	bool IsExportRequestStillRelevant(bool bForAutoRefresh, FString const& TargetChangesetId) const
+	{
+		if (bForAutoRefresh)
+		{
+			return Owner.IsFetchingExportForAutoRefresh()
+				&& AutoRefreshInfo.NewChangesetId == TargetChangesetId;
+		}
+		return Owner.bResolvedChangesetIdValid
+			&& Owner.ResolvedChangesetId == TargetChangesetId;
+	}
+
+	/// Polls the exports of the auto-refresh changeset after the given delay (the response is handled by
+	/// OnExportInfosRetrieved, which will ask for the user confirmation once the export is complete).
+	void PollAutoRefreshExportsAfterDelay(float DelayInSeconds)
+	{
+		FTSTicker::GetCoreTicker().AddTicker(
+			FTickerDelegate::CreateLambda([This = TWeakObjectPtr<AITwinIModel>(&Owner),
+				TargetChangesetId = AutoRefreshInfo.NewChangesetId](float Delta)
+		{
+			if (This.IsValid() && This->WebServices
+				&& This->Impl->IsExportRequestStillRelevant(true, TargetChangesetId))
+			{
+				This->WebServices->GetExports(This->IModelId, TargetChangesetId);
+			}
+			return false; // One tick
+		}), DelayInSeconds);
+	}
+
+	void CheckMESAutoStart(bool bForAutoRefresh)
+	{
+		if (Internals.Uniniter->IsBeingRun())
+			return;
+		if (Owner.IModelId.IsEmpty())
+		{
+			BE_LOGE("ITwinAPI", "Can't do much without an IModelId ...");
+			return;
+		}
+		EITwinExportStatus& CurrentExportStatus = bForAutoRefresh
+			? AutoRefreshInfo.NewChangesetExportStatus : Owner.ExportStatus;
+		if (CurrentExportStatus == EITwinExportStatus::InProgress)
+		{
+			UE_LOG(LogITwin, Display, TEXT("Export is already in progress for ITwinIModel %s"), *Owner.IModelId);
+			return;
+		}
+		// Do not actually start an export, it may be done automatically by the Mesh Export Service when GetExports
+		// finds no result for the changesetId asked, but since we don't have the ExportId yet so we need to call
+		// GetExports again in a few seconds to get it and then launch the TestExportCompletionAfterDelay cycle.
+		// The target changeset is captured now: if the context has changed when the ticker fires, the
+		// request is dropped instead of being redirected to another changeset.
+		const FString TargetChangesetId = bForAutoRefresh
+			? AutoRefreshInfo.NewChangesetId : Owner.GetSelectedChangeset();
+		FTSTicker::GetCoreTicker().AddTicker(
+			FTickerDelegate::CreateLambda([This = TWeakObjectPtr<AITwinIModel>(&Owner),
+				bForAutoRefresh, TargetChangesetId](float Delta)
+				{
+					if (This.IsValid() && This->WebServices
+						&& This->Impl->IsExportRequestStillRelevant(bForAutoRefresh, TargetChangesetId))
+					{
+						This->WebServices->GetExports(This->IModelId, TargetChangesetId);
+					}
+					return false; // One tick
+				}), 20.0f /*DelayInSeconds: wait some time for the MES to trigger its autostart*/);
 	}
 
 	void MakeTileset(std::optional<FITwinExportInfo> const& ExportInfo = {});
@@ -480,7 +540,23 @@ public:
 		S4D.bDisableTransforms = Settings.bSynchro4DDisableTransforms;
 		S4D.bFavorNextGenSchedule = Settings.bSynchro4DFavorNextGenSchedule;
 
-		if (!GetDefault<URendererSettings>()->bOrderedIndependentTransparencyEnable)
+		// In the Editor, the three flags below are true/true/true, but in Engage they are true/true/false,
+		// but OIT _is_ definitely enabled, as can be seen by the lack of flickering
+		bool bOITEnabled = GetDefault<URendererSettings>()->bOrderedIndependentTransparencyEnable;
+		if (!bOITEnabled)
+		{
+			static const auto CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.OIT.SortedPixels"));
+			if (CVar && CVar->GetBool())
+				bOITEnabled = true;
+		}
+		if (!bOITEnabled)
+		{
+			static const auto CVarE =
+				IConsoleManager::Get().FindConsoleVariable(TEXT("r.OIT.SortedPixels.Enable"));
+			if (CVarE && CVarE->GetBool())
+				bOITEnabled = true;
+		}
+		if (!bOITEnabled)
 		{
 			BE_LOGW("ITwinRender", "bOrderedIndependentTransparencyEnable should be true for translucency rendering without flickering, especially useful with 4D schedule animations. See if 'r.OIT.SortedPixels' is in your DefaultEngine.ini, in section [/Script/Engine.RendererSettings], if not, add it set to True (and relaunch the app or Editor).");
 		}
@@ -568,60 +644,6 @@ public:
 			ModifiedTimeline.SetVisibilityAt(
 				30., 1. /* alpha */, ITwin::Timeline::EInterpolation::Linear);
 			Internals.OnElementsTimelineModified(ModifiedTimeline);
-		}
-	}
-
-	static void InternalSynchro4DDebugElement(const TArray<FString>& Args, UWorld* World)
-	{
-		for (TActorIterator<AITwinIModel> IModelIter(World); IModelIter; ++IModelIter)
-		{
-			(*IModelIter)->Impl->InternalSynchro4DDebugElement(Args, (*IModelIter)->Impl->GetTuner());
-		}
-	}
-
-	void InternalSynchro4DDebugElement(const TArray<FString>& Args,
-		std::shared_ptr<BeUtils::GltfTuner> const& Tuner)
-	{
-		CreateSynchro4DSchedulesComponent(Tuner);
-		auto& SchedulesInternals = GetInternals(*Owner.Synchro4DSchedules);
-
-		auto CreateDebugTimeline = [this, &SchedulesInternals](ITwinElementID const ElementID)
-			{
-				FITwinElementTimeline& ElementTimeline = SchedulesInternals.Timeline()
-				   .ElementTimelineFor(FIModelElementsKey(ElementID), FElementsGroup{ ElementID });
-
-				// Simulate an animation of cutting plane
-				using ITwin::Timeline::FDeferredPlaneEquation;
-				ElementTimeline.SetCuttingPlaneAt(0.,
-					FVector::ZAxisVector, ITwin::Timeline::EGrowthStatus::FullyRemoved,
-					ITwin::Timeline::EInterpolation::Linear);
-				ElementTimeline.SetCuttingPlaneAt(30.,
-					FVector::ZAxisVector, ITwin::Timeline::EGrowthStatus::FullyGrown,
-					ITwin::Timeline::EInterpolation::Linear);
-
-				// Simulate an animation of visibility
-				ElementTimeline.SetVisibilityAt(
-					0., 0.2 /* alpha */, ITwin::Timeline::EInterpolation::Linear);
-				ElementTimeline.SetVisibilityAt(
-					30., 0.8 /* alpha */, ITwin::Timeline::EInterpolation::Linear);
-
-				Internals.OnElementsTimelineModified(ElementTimeline);
-			};
-		if (Args.IsEmpty())
-		{
-			auto SceneMappingLock = Internals.SceneMapping->GetAutoLock();
-			auto const& AllElems = SceneMappingLock->GetElements();
-			for (auto const& Elem : AllElems)
-			{
-				CreateDebugTimeline(Elem.ElementID);
-			}
-		}
-		else
-		{
-			// single-Element mode intended for the bug with 0x20000002623 in Civil ConCenter 2023...
-			ITwinElementID const ElementID = ITwin::ParseElementID(Args[0]);
-			if (ITwin::NOT_ELEMENT != ElementID)
-				CreateDebugTimeline(ElementID);
 		}
 	}
 #endif //ENABLE_DRAW_DEBUG
@@ -887,13 +909,18 @@ void AITwinIModel::FImpl::MakeTileset(std::optional<FITwinExportInfo> const& Exp
 		Owner.Synchro4DSchedules->ResetSchedules();
 
 	// *before* SpawnActor otherwise Cesium will create its own default georef
-	auto&& Geoloc = FITwinGeolocation::Get(*Owner.GetWorld());
+	UWorld* World = Owner.GetWorld();
+	if (!ensure(World))
+	{
+		return;
+	}
+	auto&& Geoloc = FITwinGeolocation::Get(*World);
 
 	if (bSpawnNewTileset)
 	{
 		FActorSpawnParameters SpawnParams;
 		SpawnParams.Owner = &Owner;
-		Tileset = Owner.GetWorld()->SpawnActor<ACesium3DTileset>(SpawnParams);
+		Tileset = World->SpawnActor<ACesium3DTileset>(SpawnParams);
 	}
 	bool const bAddFeaturesMetadataComponent = bSpawnNewTileset
 		|| Tileset->FindComponentByClass<UCesiumFeaturesMetadataComponent>() == nullptr;
@@ -942,8 +969,6 @@ void AITwinIModel::FImpl::MakeTileset(std::optional<FITwinExportInfo> const& Exp
 	}
 	Tileset->SetActorLabel(Owner.GetActorLabel() + TEXT(" tileset"));
 #endif
-	if (Owner.IModelName.IsEmpty() && !CompleteInfo.DisplayName.IsEmpty())
-		Owner.IModelName = CompleteInfo.DisplayName;
 	if (bSpawnNewTileset)
 	{
 		Tileset->AttachToActor(&Owner, FAttachmentTransformRules::KeepRelativeTransform);
@@ -1007,8 +1032,8 @@ void AITwinIModel::FImpl::MakeTileset(std::optional<FITwinExportInfo> const& Exp
 			IModelProperties->EcefLocation->Origin += IModelEcefOffsetHack;
 			if (IModelEcefOffsetHack.Length() > 10.)
 			{
-				BE_LOGW("ITwinAPI", "Moved ECEF location of iModel "
-					<< TCHAR_TO_UTF8(*Owner.GetActorNameOrLabel()) << " by about ~"
+				BE_LOGW("ITwinAPI", "Moved ECEF location of iModel " << TCHAR_TO_UTF8(*Owner.IModelId) << " ('"
+					<< TCHAR_TO_UTF8(*Owner.GetActorNameOrLabel()) << "') by about ~"
 					<< (int)std::ceil(IModelEcefOffsetHack.Length()) << "m to match geo-location");
 			}
 		}
@@ -1016,32 +1041,27 @@ void AITwinIModel::FImpl::MakeTileset(std::optional<FITwinExportInfo> const& Exp
 		if (Geoloc->GeoReference->GetOriginPlacement() == EOriginPlacement::TrueOrigin
 			|| Geoloc->bCanBypassCurrentLocation)
 		{
-			Geoloc->bCanBypassCurrentLocation = false;
-			Geoloc->bNeedElevationEvaluation = false;
-			Geoloc->GeoReference->SetOriginPlacement(EOriginPlacement::CartographicOrigin);
+			FITwinCartographicLocation Location;
 			// Put georeference at the cartographic coordinates of the center of the iModel's extents:
 			// either from the GCS-converted coordinates returned by a query, or from linear mapping from
 			// the iModel's ECEF origin
+			auto const Ellipsoid = Geoloc->GeoReference->GetEllipsoid();
 			if (IModelProperties->EcefLocation->bHasProjectExtentsCenterGeoCoords)
 			{
-				Geoloc->GeoReference->SetOriginLongitudeLatitudeHeight(FVector(
-					IModelProperties->EcefLocation->ProjectExtentsCenterGeoCoords.Longitude,
-					IModelProperties->EcefLocation->ProjectExtentsCenterGeoCoords.Latitude,
-					IModelProperties->EcefLocation->ProjectExtentsCenterGeoCoords.Height));
+				Location.Latitude = IModelProperties->EcefLocation->ProjectExtentsCenterGeoCoords.Latitude;
+				Location.Longitude = IModelProperties->EcefLocation->ProjectExtentsCenterGeoCoords.Longitude;
+				Location.Height = IModelProperties->EcefLocation->ProjectExtentsCenterGeoCoords.Height;
 			}
-			else
+			else if (ensure(Ellipsoid))
 			{
-				Geoloc->GeoReference->SetOriginEarthCenteredEarthFixed(BoxCtrEcefWithLinearMapping);
+				FVector const LongLatHeight =
+					Ellipsoid->EllipsoidCenteredEllipsoidFixedToLongitudeLatitudeHeight(BoxCtrEcefWithLinearMapping);
+				Location.Latitude = LongLatHeight.Y;
+				Location.Longitude = LongLatHeight.X;
+				Location.Height = LongLatHeight.Z;
 			}
-
-			// update decoration geo-reference
-			AITwinDecorationHelper* DecoHelper = Cast<AITwinDecorationHelper>(UGameplayStatics::GetActorOfClass(Owner.GetWorld(), AITwinDecorationHelper::StaticClass()));
-			if (DecoHelper)
-			{
-				FVector v = Geoloc->GeoReference->GetOriginLongitudeLatitudeHeight();
-				FVector latLongHeight(v.Y, v.X, v.Z);
-				DecoHelper->SetDecoGeoreference(latLongHeight);
-			}
+			Geoloc->SetCartographicLocation(*World, Location);
+			Geoloc->bCanBypassCurrentLocation = false;
 		}
 	}
 	else
@@ -1090,7 +1110,7 @@ void AITwinIModel::FImpl::MakeTileset(std::optional<FITwinExportInfo> const& Exp
 	{
 		ULightComponent* LightComp = nullptr;
 		UDirectionalLightComponent* DirLightComp = nullptr;
-		for (TActorIterator<AActor> Iter(Owner.GetWorld()); Iter; ++Iter)
+		for (TActorIterator<AActor> Iter(World); Iter; ++Iter)
 		{
 			LightComp = Cast<ULightComponent>((*Iter)->GetComponentByClass(ULightComponent::StaticClass()));
 			DirLightComp = Cast<UDirectionalLightComponent>((*Iter)->GetComponentByClass(
@@ -1463,7 +1483,7 @@ bool AITwinIModel::ClearMetadataAnd4DCachesWithConfirmation()
 {
 	bool Ret = ClearMetadataCacheWithConfirmation();
 	if (IsValid(Synchro4DSchedules))
-		Ret &= Synchro4DSchedules->ClearCacheWithConfirmation();
+		Ret &= Synchro4DSchedules->ClearCacheWithConfirmation(/*bRequestsCacheOnly*/false);
 	return Ret;
 }
 
@@ -1781,7 +1801,10 @@ void AITwinIModel::OnChangesetsRetrieved(bool bSuccess, FChangesetInfos const& I
 	if (AutoRefreshChangeset()
 		&& Impl->AutoRefreshInfo.State == FImpl::EAutoRefreshState::FetchLatestChangeset)
 	{
-		if (!changesetId.IsEmpty() && ResolvedChangesetId != changesetId)
+		// Wait until the current changeset is fully exported before polling the export of a newer one (the
+		// periodic check will detect the new changeset again later).
+		if (ExportStatus == EITwinExportStatus::Complete
+			&& !changesetId.IsEmpty() && ResolvedChangesetId != changesetId)
 		{
 			FChangesetInfo const& Changeset = Infos.Changesets[0];
 			FString ChangesetFullName = "#" + Changeset.DisplayName + " - " + Changeset.Description;
@@ -1830,6 +1853,11 @@ void AITwinIModel::DisableAutoRefresh()
 	bAutoRefreshChangeset = false;
 	Impl->AutoRefreshInfo = {};
 	Impl->AutoRefreshInfo.State = FImpl::EAutoRefreshState::Disabled;
+}
+
+void AITwinIModel::SetAutoRefreshChangesetDelay(float DelaySeconds)
+{
+	AutoRefreshChangesetDelaySeconds = DelaySeconds;
 }
 
 void AITwinIModel::OnLoadNewChangesetConfirmation(const FString& NewChangesetId, bool bLoadNewChangeset)
@@ -1935,7 +1963,32 @@ void AITwinIModel::OnExportInfosRetrieved(bool bSuccess, FITwinExportInfos const
 	if (!bSuccess || Impl->Internals.Uniniter->IsBeingRun())
 		return;
 
-	const bool bForAutoRefresh = IsFetchingExportForAutoRefresh();
+	// GetExports responses do not identify their request, and the regular loading and the auto-refresh
+	// may both be polling exports. When an export is returned, its changeset tells which flow the response
+	// belongs to. A response matching neither is stale: processing it could load a changeset which the
+	// user has not accepted (yet).
+	bool bForAutoRefresh = IsFetchingExportForAutoRefresh();
+	if (!ExportInfosArray.ExportInfos.IsEmpty())
+	{
+		FString const& ExportChangesetId = ExportInfosArray.ExportInfos[0].ChangesetId;
+		if (bForAutoRefresh && ExportChangesetId != Impl->AutoRefreshInfo.NewChangesetId)
+		{
+			bForAutoRefresh = false;
+		}
+		if (!bForAutoRefresh
+			&& !(bResolvedChangesetIdValid && ExportChangesetId == ResolvedChangesetId))
+		{
+			BE_LOGW("ITwinAPI", "Ignoring stale export info for iModelId \""
+				<< TCHAR_TO_UTF8(*IModelId) << "\" and changeset \""
+				<< TCHAR_TO_UTF8(*ExportChangesetId) << "\"");
+			return;
+		}
+	}
+	ProcessExportInfos(ExportInfosArray, bForAutoRefresh);
+}
+
+void AITwinIModel::ProcessExportInfos(FITwinExportInfos const& ExportInfosArray, bool bForAutoRefresh)
+{
 	EITwinExportStatus& CurrentExportStatus = bForAutoRefresh
 		? Impl->AutoRefreshInfo.NewChangesetExportStatus : this->ExportStatus;
 
@@ -1952,27 +2005,40 @@ void AITwinIModel::OnExportInfosRetrieved(bool bSuccess, FITwinExportInfos const
 			CurrentExportStatus = EITwinExportStatus::InProgress;
 		}
 	}
-
+	if (CurrentExportStatus == EITwinExportStatus::InProgress
+		&& Impl->bMESAutoStartExportNeedExportId
+		&& !ExportInfosArray.ExportInfos.IsEmpty())
+	{
+		Impl->bMESAutoStartExportNeedExportId = false;
+		// For the auto-refresh, the export is already marked as in progress and its polling is restarted
+		// below (through GetExports).
+		if (!bForAutoRefresh)
+		{
+			OnExportStarted(/*bSuccess*/true, ExportInfosArray.ExportInfos[0].Id);
+		}
+	}
 
 	if (!CompleteInfo)
 	{
 		if (CurrentExportStatus == EITwinExportStatus::NoneFound && Impl->bAutoStartExportIfNeeded)
 		{
-			// in manual mode, automatically start an export if none exists yet
-			StartExport();
+			// MES did not auto-start: apparently for all but the very first changeset, the MES waits exactly
+			// 30 min before auto-starting :-/ This is much too long, call DoStartExport() ourselves...
+			if (Impl->bMESAutoStartExportNeedExportId)
+			{
+				Impl->bMESAutoStartExportNeedExportId = false;
+				DoStartExport(bForAutoRefresh);
+			}
+			else
+			{
+				Impl->CheckMESAutoStart(bForAutoRefresh);
+				Impl->bMESAutoStartExportNeedExportId = true;
+			}
 		}
 		else if (bForAutoRefresh)
 		{
 			// Restart after a delay
-			FTSTicker::GetCoreTicker().AddTicker(
-				FTickerDelegate::CreateLambda([This = TWeakObjectPtr<AITwinIModel>(this)](float Delta)
-			{
-				if (This.IsValid() && This->WebServices && This->AutoRefreshChangeset())
-				{
-					This->WebServices->GetExports(This->IModelId, This->Impl->AutoRefreshInfo.NewChangesetId);
-				}
-				return false; // One tick
-			}), 5.0f /*DelayInSeconds*/);
+			Impl->PollAutoRefreshExportsAfterDelay(5.0f);
 		}
 		return;
 	}
@@ -1988,8 +2054,10 @@ void AITwinIModel::OnExportInfosRetrieved(bool bSuccess, FITwinExportInfos const
 		return;
 	}
 
-	UE_LOG(LogITwin, Verbose, TEXT("Found a valid export %s for iModel %s"),
-							  *CompleteInfo->Id, *IModelId);
+	if (IModelName.IsEmpty())
+		IModelName = CompleteInfo->DisplayName;
+	UE_LOG(LogITwin, Verbose, TEXT("Found a valid export %s for iModel %s ('%s')"),
+							  *CompleteInfo->Id, *IModelId, *IModelName);
 	CurrentExportStatus = EITwinExportStatus::Complete;
 
 	if (bForAutoRefresh)
@@ -2151,13 +2219,12 @@ void AITwinIModel::OnExportInfoRetrieved(bool bSuccess, FITwinExportInfo const& 
 		return;
 	// This callback is called when an export was actually found and LoadModel was called with the latter
 	// => update the IModelID and changeset ID accordingly.
-	const bool bForAutoRefresh = IsFetchingExportForAutoRefresh();
-	EITwinExportStatus& CurrentExportStatus = bForAutoRefresh
-		? Impl->AutoRefreshInfo.NewChangesetExportStatus : this->ExportStatus;
+	// GetExportInfo is only used by the regular loading (the auto-refresh only polls GetExports), so the
+	// response must not be interpreted as an auto-refresh one, even if the latter is in progress.
+	EITwinExportStatus& CurrentExportStatus = this->ExportStatus;
 
 	if (bSuccess
-		&& ExportInfo.Status == TEXT("Complete")
-		&& !bForAutoRefresh)
+		&& ExportInfo.Status == TEXT("Complete"))
 	{
 		ExportId = ExportInfo.Id;
 		IModelId = ExportInfo.iModelId;
@@ -2166,11 +2233,13 @@ void AITwinIModel::OnExportInfoRetrieved(bool bSuccess, FITwinExportInfo const& 
 			ChangesetId = ExportInfo.ChangesetId;
 		SetResolvedChangesetId(ExportInfo.ChangesetId);
 	}
-	// Actually load the Cesium tileset if the request was successful and the export is complete
-	// (for auto-refresh, we'll first request a confirmation from the user).
-	FITwinExportInfos infos;
-	infos.ExportInfos.Push(ExportInfo);
-	OnExportInfosRetrieved(bSuccess, infos);
+	// Actually load the Cesium tileset if the request was successful and the export is complete.
+	if (bSuccess)
+	{
+		FITwinExportInfos infos;
+		infos.ExportInfos.Push(ExportInfo);
+		ProcessExportInfos(infos, /*bForAutoRefresh*/false);
+	}
 
 	if (!bSuccess || ExportInfo.Status == TEXT("Invalid"))
 	{
@@ -2425,22 +2494,6 @@ void AITwinIModel::Retune()
 }
 #endif // WITH_EDITOR
 
-void AITwinIModel::LoadDecoration()
-{
-	if (ITwinId.IsEmpty() || IModelId.IsEmpty())
-	{
-		BE_LOGE("ITwinAPI", "ITwinID and IModelId are required to load decoration");
-		return;
-	}
-
-	// If no access token has been retrieved yet, make sure we request one.
-	if (CheckAuthorizationStatus() != AdvViz::SDK::EITwinAuthStatus::Success)
-	{
-		Impl->PendingOperation = FImpl::EOperationUponAuth::LoadDecoration;
-		return;
-	}
-	ITwin::LoadScene(ITwinId, GetWorld());
-}
 
 void AITwinIModel::FImpl::LoadDecorationIfNeeded()
 {
@@ -2452,11 +2505,6 @@ void AITwinIModel::FImpl::LoadDecorationIfNeeded()
 	{
 		ITwin::LoadScene(Owner.ITwinId, Owner.GetWorld());
 	}
-}
-
-void AITwinIModel::SaveDecoration()
-{
-	ITwin::SaveScene(ITwinId, GetWorld());
 }
 
 void AITwinIModel::InitializeMaterialTuning()
@@ -2731,12 +2779,16 @@ TUniquePtr<FITwinTilesetAccess> AITwinIModel::MakeTilesetAccess()
 
 void AITwinIModel::StartExport()
 {
+	DoStartExport(false);
+}
+
+void AITwinIModel::DoStartExport(bool bForAutoRefresh)
+{
 	if (IModelId.IsEmpty())
 	{
 		BE_LOGE("ITwinAPI", "IModelId is required to start an export");
 		return;
 	}
-	const bool bForAutoRefresh = IsFetchingExportForAutoRefresh();
 	EITwinExportStatus const CurrentExportStatus = bForAutoRefresh
 		? Impl->AutoRefreshInfo.NewChangesetExportStatus : this->ExportStatus;
 	if (CurrentExportStatus == EITwinExportStatus::InProgress)
@@ -2762,7 +2814,16 @@ void AITwinIModel::OnExportStarted(bool bSuccess, FString const& InExportId)
 	EITwinExportStatus& CurrentExportStatus = bForAutoRefresh
 		? Impl->AutoRefreshInfo.NewChangesetExportStatus : this->ExportStatus;
 	CurrentExportStatus = EITwinExportStatus::InProgress;
-	Impl->TestExportCompletionAfterDelay(InExportId, 3.f); // 3s
+	if (bForAutoRefresh)
+	{
+		// Do not use LoadModel (GetExportInfo), which belongs to the regular loading and would load the
+		// new changeset without asking for the user confirmation.
+		Impl->PollAutoRefreshExportsAfterDelay(3.f);
+	}
+	else
+	{
+		Impl->TestExportCompletionAfterDelay(InExportId, 3.f); // 3s
+	}
 }
 
 void AITwinIModel::FImpl::TestExportCompletionAfterDelay(FString const& InExportId, float DelayInSeconds)
@@ -3011,7 +3072,7 @@ void AITwinIModel::OnSavedViewInfosRetrieved(bool bSuccess, FSavedViewInfos cons
 	{
 		groupsProgress.GroupsProcessed++;
 		ensure(groupsProgress.GroupsProcessed <= groupsProgress.GroupsCount + 1);
-		if (SavedViews.GroupId == "")
+		if (SavedViews.GroupId.IsEmpty())
 		{
 			UE_LOG(LogITwin, Display, TEXT("[SavedViews] Finished retrieving ungrouped saved views!"));
 			groupsProgress.GroupsProcessed = 0;
@@ -3277,9 +3338,6 @@ void AITwinIModel::UpdateOnSuccessfulAuthorization()
 		break;
 	case FImpl::EOperationUponAuth::Update:
 		UpdateIModel();
-		break;
-	case FImpl::EOperationUponAuth::LoadDecoration:
-		LoadDecoration();
 		break;
 	case FImpl::EOperationUponAuth::None:
 		break;
@@ -3742,10 +3800,10 @@ void FITwinIModelInternals::DescribeElement(ITwinElementID const Element,
 	}
 	FGuid ElemGuid;
 	(void)SceneMappingLock->FindGUIDForElement(Rank, ElemGuid);
-	UE_LOG(LogITwin, Display,
-		TEXT("Element %s %s (MeshComp 0x%I64x) is in iModel %s, BBox %s centered on %s (in iModel spatial coords.: %s)"),
+	UE_LOG(LogITwin, Display, TEXT("Element %s %s (MeshComp 0x%I64x) is in iModel %s ('%s'), BBox %s centered on %s (in iModel spatial coords.: %s)"),
 		*Ancestry, *ElemGuid.ToString(EGuidFormats::DigitsWithHyphensInBraces), (uint64_t)HitComponent.Get(),
-		*Owner.GetActorNameOrLabel(), *BBox.ToString(), *BBox.GetCenter().ToString(), *CtrIModel.ToString());
+		*Owner.IModelId, *Owner.GetActorNameOrLabel(), *BBox.ToString(), *BBox.GetCenter().ToString(),
+		*CtrIModel.ToString());
 
 #if ENABLE_DRAW_DEBUG
 	// Draw element bounding box for a few seconds for debugging
@@ -4085,11 +4143,6 @@ namespace ITwin
 	}
 }
 
-namespace ITwin::Timeline
-{
-	extern float fProbaOfOpacityAnimation;
-}
-
 #if ENABLE_DRAW_DEBUG
 
 // Console command to draw bounding boxes
@@ -4129,21 +4182,6 @@ static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinAddSavedView(
 	}
 })
 );
-
-// Console command to test visibility animation translucent materials
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinAllowSynchro4DOpacityAnimation(
-	TEXT("cmd.ITwinAllowSynchro4DOpacityAnimation"),
-	TEXT("Allow opacity animation in Synchro4D random testing appearance profiles "
-		 "(probability between 0 and 1, default 0.5)"),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
-{
-	float fProbaOfOpacityAnimation = 0.5f;
-	if (!Args.IsEmpty())
-	{
-		fProbaOfOpacityAnimation = FCString::Atof(*Args[0]);
-	}
-	ITwin::Timeline::fProbaOfOpacityAnimation = fProbaOfOpacityAnimation;
-}));
 
 namespace ITwin
 {
@@ -4445,12 +4483,6 @@ static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinZoomOnSelectedElement(
 		ITwin::ZoomOnIModelsOrElement(ElemsToProcess, World, InIModel);
 	}
 }));
-
-// Console command to create the Schedules components
-static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinSynchro4DDebugElement(
-	TEXT("cmd.ITwinSynchro4DDebugElement"),
-	TEXT("Creates a 4D Schedules component for each iModel as well as a dummy animation for each Element, or for the Element passed as argument."),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(AITwinIModel::FImpl::InternalSynchro4DDebugElement));
 
 // Console command to refresh an iModel's tileset, ensuring the scene mapping will be fully reconstructed
 static FAutoConsoleCommandWithWorldAndArgs FCmd_ITwinRefreshIModelTileset(

@@ -61,7 +61,6 @@ class FReusableJsonQueries::FImpl
 	std::function<FString()> const GetBearerToken;
 	std::function<bool()> FreezeNextBatches;
 	ITwinHttp::FMutex& Mutex;
-	bool bIsRecordingForSimulation = false;
 	FJsonQueriesCache Cache;
 	ReusableJsonQueries::EReplayMode ReplayMode = ReusableJsonQueries::EReplayMode::None;
 
@@ -113,8 +112,7 @@ public:
 	///		the recording session).
 	FImpl(UObject const& Owner, FString const& InBaseUrlNoSlash, FAllocateRequest const& AllocateRequest,
 		uint8_t const SimultaneousRequestsAllowed, FCheckRequest const& InCheckRequest,
-		ITwinHttp::FMutex& InMutex, TCHAR const* const InRecordToFolder, int const InRecorderSessionIndex,
-		TCHAR const* const InSimulateFromFolder, std::function<FString()> const& GetBearerToken,
+		ITwinHttp::FMutex& InMutex, std::function<FString()> const& GetBearerToken,
 		std::function<bool()> const& FreezeNextBatches);
 
 }; // class FReusableJsonQueries::FImpl

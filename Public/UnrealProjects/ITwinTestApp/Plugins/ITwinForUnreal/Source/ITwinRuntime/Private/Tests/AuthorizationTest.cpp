@@ -218,6 +218,12 @@ public:
 	std::atomic_bool bDone = false;
 	bool bSuccess = false;
 	std::string Error;
+	std::shared_ptr< std::atomic_bool > isThisValid_ = std::make_shared<std::atomic_bool>(true);
+
+	~FITwinAuthObserverMock()
+	{
+		*isThisValid_ = false;
+	}
 
 	virtual void OnAuthorizationDone(bool bInSuccess, std::string const& InError) override
 	{
@@ -572,7 +578,7 @@ bool FITwinAuthorizationTestHelper::DoInit(AdvViz::SDK::EITwinEnvironment Env)
 	/// Number is being incremented while free port has not been found.
 	static constexpr int DEFAULT_SERVER_PORT = 8085;
 
-	if (!InitServer(FITwinAuthorizationMockServer::MakeServer(DEFAULT_SERVER_PORT)))
+	if (!InitServer(FITwinAuthorizationMockServer::MakeServer(DEFAULT_SERVER_PORT), "authorization"))
 	{
 		return false;
 	}
@@ -624,6 +630,7 @@ bool FNUTWaitForAuthMockServerResponse::Update()
 		}
 		return false;
 	}
+	FITwinAuthorizationTestHelper::Instance().Cleanup();
 	return true;
 }
 
@@ -635,7 +642,7 @@ IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FITwinAuthorizationTest, FITwinAutomatio
 bool FITwinAuthorizationTest::RunTest(const FString& /*Parameters*/)
 {
 	FITwinAuthorizationTestHelper& Helper = FITwinAuthorizationTestHelper::Instance();
-	if (!Helper.Init())
+	if (!Helper.Init("Authorization"))
 	{
 		return false;
 	}
@@ -774,7 +781,7 @@ bool FITwinAuthorizationTest::RunTest(const FString& /*Parameters*/)
 		AuthMngr->SetIMSBaseUrlForTesting(Helper.GetServerUrl());
 
 		auto const AuthObserver = std::make_shared<FITwinAuthObserverMock>();
-		AuthMngr->AddObserver(AuthObserver.get());
+		AuthMngr->AddObserver(AuthObserver.get(), AuthObserver->isThisValid_);
 		// NB: no scope-exit removal here - the observer must stay registered until the latent
 		// command below has seen the result. It takes ownership of the cleanup.
 
@@ -903,7 +910,7 @@ bool FITwinAuthorizationTest::RunTest(const FString& /*Parameters*/)
 		UTEST_TRUE("AuthManager instance", (bool)AuthMngr);
 
 		auto const AuthObserver = std::make_shared<FITwinAuthObserverMock>();
-		AuthMngr->AddObserver(AuthObserver.get());
+		AuthMngr->AddObserver(AuthObserver.get(), AuthObserver->isThisValid_);
 		AuthMngr->SetIMSBaseUrlForTesting(Helper.GetServerUrl());
 
 		// Disable the external browser, so CheckAuthorization only binds the route.

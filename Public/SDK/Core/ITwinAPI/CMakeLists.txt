@@ -10,6 +10,7 @@ be_add_library ( ITwinAPI OBJECT
 	ITwinMaterial.h
 	ITwinMaterial.inl
 	ITwinScene.h
+	ITwinSceneGeoLocation.h
 	ITwinRequestDump.cpp
 	ITwinRequestDump.h
 	ITwinRequestTypes.h

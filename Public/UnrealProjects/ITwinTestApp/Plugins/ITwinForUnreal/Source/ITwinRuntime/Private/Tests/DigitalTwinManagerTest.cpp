@@ -33,14 +33,11 @@ public:
 	FImpl(UDigitalTwinManagerTestHelper& InOwner) : Owner(InOwner) {}
 	~FImpl() { Cleanup(); }
 
-	virtual void FillTestInfo(FITwinExportInfo& OutExportInfo,
-		FString& OutSceneId,
-		std::filesystem::path& OutRelativeCacheFolder,
-		FInitOptions const& InOptions) const override;
+	virtual void FillTestInfo(FLoadingInput& OutLoadingInput, FInitOptions const& InOptions) const override;
 
 	virtual void BindEvents() override;
 	virtual void UnBindEvents() override;
-	virtual int32 ExpectedLoadEvents() const override;
+	virtual int32 ExpectedLoadEvents(size_t SubTestIndex) const override;
 	virtual void DetectCustomEvents() override;
 
 	virtual TUniquePtr<FITwinTilesetAccess> MakeTilesetAccess() const override;
@@ -69,18 +66,17 @@ private:
 
 
 
-void UDigitalTwinManagerTestHelper::FImpl::FillTestInfo(FITwinExportInfo& OutExportInfo,
-	FString& OutSceneId,
-	std::filesystem::path& OutRelativeCacheFolder,
+void UDigitalTwinManagerTestHelper::FImpl::FillTestInfo(FLoadingInput& OutLoadingInput,
 	FInitOptions const& InOptions) const
 {
+	OutLoadingInput.ServerShortname = "digital-twin-manager";
 	// Use the same iModel as in IModelRenderTest.
-	OutExportInfo.iTwinId = GetITwinID();
+	OutLoadingInput.IModelInfo.iTwinId = GetITwinID();
 
 	// Use the default scene of this iTwin.
-	OutSceneId = InOptions.bDiscoverDefaultScene ? TEXT("") : TEXT("7a263dce-b6b5-4bd1-9f76-3b85b44e2788");
+	OutLoadingInput.SceneId = InOptions.bDiscoverDefaultScene ? TEXT("") : TEXT("7a263dce-b6b5-4bd1-9f76-3b85b44e2788");
 
-	OutRelativeCacheFolder = "FunctionalTests/ITwinManager";
+	OutLoadingInput.RelativeCacheFolder = "FunctionalTests/ITwinManager";
 }
 
 void UDigitalTwinManagerTestHelper::FImpl::BindEvents()
@@ -119,8 +115,9 @@ void UDigitalTwinManagerTestHelper::FImpl::UnBindEvents()
 	}
 }
 
-int32 UDigitalTwinManagerTestHelper::FImpl::ExpectedLoadEvents() const
+int32 UDigitalTwinManagerTestHelper::FImpl::ExpectedLoadEvents(size_t SubTestIndex) const
 {
+	BE_ASSERT(SubTestIndex == 0);
 	return 4 /*iTwin Info + Load Reality Data + Load IModel + Attached reality data request */;
 }
 
@@ -268,6 +265,7 @@ bool FNUTWaitForAsyncITwinManagerTest::Update()
 	}
 	else
 	{
+		ITwinManagerAsyncCallback->LogIfNeeded();
 		return false;
 	}
 }
@@ -339,7 +337,7 @@ bool FDigitalTwinManagerTest::RunTest(const FString& /*Parameters*/)
 
 		HelperObject.ITwinManager->Init(Helper.GetITwinID(), TEXT("Digital Twin Manager Test"));
 
-		Helper.SetTestCallback(
+		Helper.AddTestCallback(
 			[this, AsyncCallback, RealityDataToLoad, IModelToLoad = Helper.GetIModelToLoad(),
 			ITwinManager = TStrongObjectPtr<AITwinDigitalTwinManager>(HelperObject.ITwinManager)]()
 		{
@@ -381,8 +379,8 @@ bool FDigitalTwinManagerTest::RunTest(const FString& /*Parameters*/)
 					UTEST_EQUAL_TOLERANCE(TEXT("Longitude"), CartographicProps->Longitude, -81.378958, 0.00001);
 					UTEST_EQUAL_TOLERANCE(TEXT("Height"), CartographicProps->Height, 0., 0.00001);
 					auto const Box = Access->GetBoundingBox();
-					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Min"), Box.Min, FVector(630548989.4374, 43815180.3656, -553417217.0169), 1.e-3);
-					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Max"), Box.Max, FVector(630665593.4598, 43960857.8952, -553265852.4191), 1.e-3);
+					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Min"), Box.Min, FVector(630548989.4374, 43815180.3656, -553417217.0169), 1.e-3f);
+					UTEST_EQUAL_TOLERANCE(TEXT("Bounding Box Max"), Box.Max, FVector(630665593.4598, 43960857.8952, -553265852.4191), 1.e-3f);
 
 					auto Access2 = Access->Clone();
 					UTEST_EQUAL(TEXT("Clone access Model Link"), Access2->GetModelLink(), std::make_pair(EITwinModelType::RealityData, RealityDataToLoad));
@@ -505,12 +503,12 @@ bool FDigitalTwinManagerLoadSceneTest::RunTest(const FString& /*Parameters*/)
 		if (auto* DecoHelper = Helper.GetDecorationHelper())
 		{
 			DecoHelper->SetITwinManager(HelperObject.ITwinManager);
+
+			// Load the scene defined in the test.
+			DecoHelper->LoadScene();
 		}
 
-		// Load the scene defined in the test.
-		HelperObject.ITwinManager->LoadDecoration();
-
-		Helper.SetTestCallback(
+		Helper.AddTestCallback(
 			[this, AsyncCallback, RealityDataToLoad = Helper.GetRealityDataToLoad(), IModelToLoad = Helper.GetIModelToLoad(),
 			ITwinManager = TStrongObjectPtr<AITwinDigitalTwinManager>(HelperObject.ITwinManager)]()
 		{

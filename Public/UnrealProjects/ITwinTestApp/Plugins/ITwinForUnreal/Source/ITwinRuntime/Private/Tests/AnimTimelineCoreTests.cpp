@@ -8,10 +8,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include <AnimTimeline/ITwinLookAtResolvePolicy.h>
+#include <AnimTimeline/ITwinTargetResolvePolicy.h>
 #include <AnimTimeline/ITwinTimelineClipMapping.h>
-#include <AnimTimeline/ITwinLookAtCameraModifier.h>
-#include <AnimTimeline/ITwinLookAtTargetActor.h>
+#include <AnimTimeline/ITwinCameraTargetModifier.h>
+#include <AnimTimeline/ITwinCameraTargetActor.h>
 #include <Tests/WebTestHelpers.h>
 
 #include <Camera/CameraTypes.h>
@@ -21,13 +21,13 @@
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FITwinLookAtResolvePolicy_StaticPlaybackOneRetry,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.StaticPlaybackOneRetry",
+	FITwinTargetResolvePolicy_StaticPlaybackOneRetry,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.StaticPlaybackOneRetry",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_StaticPlaybackOneRetry::RunTest(const FString&)
+bool FITwinTargetResolvePolicy_StaticPlaybackOneRetry::RunTest(const FString&)
 {
-	FITwinLookAtResolvePolicy P;
+	FITwinTargetResolvePolicy P;
 	P.OnResolveFailed(/*bIsPathAnimated*/false, /*bPlaybackActive*/true, 0.0);
 
 	TestTrue(TEXT("First retry allowed"), P.ShouldRetryNow(false, true, 0.0));
@@ -39,13 +39,13 @@ bool FITwinLookAtResolvePolicy_StaticPlaybackOneRetry::RunTest(const FString&)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FITwinLookAtResolvePolicy_PathThrottledRetry,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.PathThrottledRetry",
+	FITwinTargetResolvePolicy_PathThrottledRetry,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.PathThrottledRetry",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_PathThrottledRetry::RunTest(const FString&)
+bool FITwinTargetResolvePolicy_PathThrottledRetry::RunTest(const FString&)
 {
-	FITwinLookAtResolvePolicy P;
+	FITwinTargetResolvePolicy P;
 	P.OnResolveFailed(/*bIsPathAnimated*/true, /*bPlaybackActive*/true, 10.0);
 
 	TestFalse(TEXT("No retry before throttle"), P.ShouldRetryNow(true, true, 10.1));
@@ -53,13 +53,13 @@ bool FITwinLookAtResolvePolicy_PathThrottledRetry::RunTest(const FString&)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FITwinLookAtResolvePolicy_LogMissingOnce_Test,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.LogMissingOnce",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FITwinTargetResolvePolicy_LogMissingOnce_Test,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.LogMissingOnce",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_LogMissingOnce_Test::RunTest(const FString& Parameters)
+bool FITwinTargetResolvePolicy_LogMissingOnce_Test::RunTest(const FString& Parameters)
 {
-	FITwinLookAtResolvePolicy Policy;
+	FITwinTargetResolvePolicy Policy;
 
 	TestTrue(TEXT("First missing-target log must be emitted"),
 		Policy.ShouldLogMissingTargetOnce());
@@ -70,13 +70,13 @@ bool FITwinLookAtResolvePolicy_LogMissingOnce_Test::RunTest(const FString& Param
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FITwinLookAtResolvePolicy_LogResetOnResolveSuccess_Test,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.LogResetOnResolveSuccess",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FITwinTargetResolvePolicy_LogResetOnResolveSuccess_Test,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.LogResetOnResolveSuccess",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_LogResetOnResolveSuccess_Test::RunTest(const FString& Parameters)
+bool FITwinTargetResolvePolicy_LogResetOnResolveSuccess_Test::RunTest(const FString& Parameters)
 {
-	FITwinLookAtResolvePolicy Policy;
+	FITwinTargetResolvePolicy Policy;
 
 	TestTrue(TEXT("Initial missing-target log should be emitted"),
 		Policy.ShouldLogMissingTargetOnce());
@@ -89,13 +89,13 @@ bool FITwinLookAtResolvePolicy_LogResetOnResolveSuccess_Test::RunTest(const FStr
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FITwinLookAtResolvePolicy_PlaybackStartDoesNotResetLog_Test,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.PlaybackStartDoesNotResetMissingLog",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FITwinTargetResolvePolicy_PlaybackStartDoesNotResetLog_Test,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.PlaybackStartDoesNotResetMissingLog",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_PlaybackStartDoesNotResetLog_Test::RunTest(const FString& Parameters)
+bool FITwinTargetResolvePolicy_PlaybackStartDoesNotResetLog_Test::RunTest(const FString& Parameters)
 {
-	FITwinLookAtResolvePolicy Policy;
+	FITwinTargetResolvePolicy Policy;
 
 	TestTrue(TEXT("Initial missing-target log should be emitted"),
 		Policy.ShouldLogMissingTargetOnce());
@@ -109,14 +109,14 @@ bool FITwinLookAtResolvePolicy_PlaybackStartDoesNotResetLog_Test::RunTest(const 
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FITwinLookAtResolvePolicy_ResolvedAlwaysRetries,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.ResolvedAlwaysRetries",
+	FITwinTargetResolvePolicy_ResolvedAlwaysRetries,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.ResolvedAlwaysRetries",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_ResolvedAlwaysRetries::RunTest(const FString&)
+bool FITwinTargetResolvePolicy_ResolvedAlwaysRetries::RunTest(const FString&)
 {
-	FITwinLookAtResolvePolicy P;
-	P.State = FITwinLookAtResolvePolicy::ETargetResolveState::Resolved;
+	FITwinTargetResolvePolicy P;
+	P.State = FITwinTargetResolvePolicy::ETargetResolveState::Resolved;
 
 	TestTrue(TEXT("Resolved: retry for static/non-playback"), P.ShouldRetryNow(false, false, 0.0));
 	TestTrue(TEXT("Resolved: retry for path/playback"), P.ShouldRetryNow(true, true, 0.0));
@@ -124,38 +124,38 @@ bool FITwinLookAtResolvePolicy_ResolvedAlwaysRetries::RunTest(const FString&)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FITwinLookAtResolvePolicy_StaticNonPlaybackThrottledRetry,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.StaticNonPlaybackThrottledRetry",
+	FITwinTargetResolvePolicy_StaticNonPlaybackThrottledRetry,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.StaticNonPlaybackThrottledRetry",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_StaticNonPlaybackThrottledRetry::RunTest(const FString&)
+bool FITwinTargetResolvePolicy_StaticNonPlaybackThrottledRetry::RunTest(const FString&)
 {
-	FITwinLookAtResolvePolicy P;
+	FITwinTargetResolvePolicy P;
 	P.OnResolveFailed(/*bIsPathAnimated*/false, /*bPlaybackActive*/false, 5.0);
 
 	TestEqual(TEXT("State is throttled retry"),
-		P.State, FITwinLookAtResolvePolicy::ETargetResolveState::MissingRetryThrottled);
+		P.State, FITwinTargetResolvePolicy::ETargetResolveState::MissingRetryThrottled);
 	TestFalse(TEXT("No retry before throttle"), P.ShouldRetryNow(false, false, 5.2));
 	TestTrue(TEXT("Retry after throttle"), P.ShouldRetryNow(false, false, 6.1));
 	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FITwinLookAtResolvePolicy_OnResolveSucceededResetsState,
-	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.LookAtResolvePolicy.OnResolveSucceededResetsState",
+	FITwinTargetResolvePolicy_OnResolveSucceededResetsState,
+	"Bentley.ITwinForUnreal.ITwinRuntime.AnimTimeline.TargetResolvePolicy.OnResolveSucceededResetsState",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FITwinLookAtResolvePolicy_OnResolveSucceededResetsState::RunTest(const FString&)
+bool FITwinTargetResolvePolicy_OnResolveSucceededResetsState::RunTest(const FString&)
 {
-	FITwinLookAtResolvePolicy P;
+	FITwinTargetResolvePolicy P;
 	P.OnResolveFailed(/*bIsPathAnimated*/true, /*bPlaybackActive*/true, 10.0);
 	TestTrue(TEXT("Precondition: not resolved"),
-		P.State != FITwinLookAtResolvePolicy::ETargetResolveState::Resolved);
+		P.State != FITwinTargetResolvePolicy::ETargetResolveState::Resolved);
 
 	P.OnResolveSucceeded();
 
 	TestEqual(TEXT("State reset to resolved"),
-		P.State, FITwinLookAtResolvePolicy::ETargetResolveState::Resolved);
+		P.State, FITwinTargetResolvePolicy::ETargetResolveState::Resolved);
 	TestEqual(TEXT("Next retry time reset"), P.NextRetryTimeSec, 0.0);
 	TestTrue(TEXT("Missing log is re-armed after resolve"), P.ShouldLogMissingTargetOnce());
 	return true;
@@ -361,7 +361,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FITwinLookAtCameraModifier_DefaultPriority::RunTest(const FString&)
 {
-	UITwinLookAtCameraModifier* M = NewObject<UITwinLookAtCameraModifier>();
+	UITwinCameraTargetModifier* M = NewObject<UITwinCameraTargetModifier>();
 	TestNotNull(TEXT("Modifier created"), M);
 	if (!M)
 		return false;
@@ -377,7 +377,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FITwinLookAtCameraModifier_InactiveReturnsFalse::RunTest(const FString&)
 {
-	UITwinLookAtCameraModifier* M = NewObject<UITwinLookAtCameraModifier>();
+	UITwinCameraTargetModifier* M = NewObject<UITwinCameraTargetModifier>();
 	TestNotNull(TEXT("Modifier created"), M);
 	if (!M)
 		return false;
@@ -402,7 +402,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FITwinLookAtCameraModifier_ActiveNoCamReturnsFalse::RunTest(const FString&)
 {
-	UITwinLookAtCameraModifier* M = NewObject<UITwinLookAtCameraModifier>();
+	UITwinCameraTargetModifier* M = NewObject<UITwinCameraTargetModifier>();
 	TestNotNull(TEXT("Modifier created"), M);
 	if (!M)
 		return false;
@@ -428,13 +428,13 @@ bool FITwinLookAtCameraModifier_ActiveWithValidProxyOwnsPOV::RunTest(const FStri
 	if (!World)
 		return false;
 
-	UITwinLookAtCameraModifier* M = NewObject<UITwinLookAtCameraModifier>();
+	UITwinCameraTargetModifier* M = NewObject<UITwinCameraTargetModifier>();
 	TestNotNull(TEXT("Modifier created"), M);
 	if (!M)
 		return false;
 
 	ACineCameraActor* Cam = World->SpawnActor<ACineCameraActor>();
-	AITwinLookAtTargetActor* Proxy = World->SpawnActor<AITwinLookAtTargetActor>();
+	AITwinCameraTargetActor* Proxy = World->SpawnActor<AITwinCameraTargetActor>();
 	TestNotNull(TEXT("CineCam spawned"), Cam);
 	TestNotNull(TEXT("Proxy spawned"), Proxy);
 	if (!Cam || !Proxy)
@@ -465,13 +465,13 @@ bool FITwinLookAtCameraModifier_ActiveWithValidLookAtProxyOwnsPOV::RunTest(const
 	if (!World)
 		return false;
 
-	UITwinLookAtCameraModifier* M = NewObject<UITwinLookAtCameraModifier>();
+	UITwinCameraTargetModifier* M = NewObject<UITwinCameraTargetModifier>();
 	TestNotNull(TEXT("Modifier created"), M);
 	if (!M)
 		return false;
 
 	ACineCameraActor* Cam = World->SpawnActor<ACineCameraActor>();
-	AITwinLookAtTargetActor* Proxy = World->SpawnActor<AITwinLookAtTargetActor>();
+	AITwinCameraTargetActor* Proxy = World->SpawnActor<AITwinCameraTargetActor>();
 	TestNotNull(TEXT("CineCam spawned"), Cam);
 	TestNotNull(TEXT("Look-at proxy spawned"), Proxy);
 	if (!Cam || !Proxy)
@@ -507,7 +507,7 @@ bool FITwinLookAtCameraModifier_ActiveNoProxyDoesNotOwnPOV::RunTest(const FStrin
 	if (!World)
 		return false;
 
-	UITwinLookAtCameraModifier* M = NewObject<UITwinLookAtCameraModifier>();
+	UITwinCameraTargetModifier* M = NewObject<UITwinCameraTargetModifier>();
 	TestNotNull(TEXT("Modifier created"), M);
 	if (!M)
 		return false;

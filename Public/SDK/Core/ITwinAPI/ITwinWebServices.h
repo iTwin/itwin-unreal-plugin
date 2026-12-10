@@ -126,7 +126,7 @@ MODULE_EXPORT namespace AdvViz::SDK
 
 		ITwinAPIRequestInfo InfosToQueryIModel(
 			std::string const& iTwinId, std::string const& iModelId, std::string const& changesetId,
-			std::string const& ECSQLQuery, int offset, int count);
+			std::string const& ECSQLQuery, int offset, int count) const;
 		void QueryIModel(
 			std::string const& iTwinId, std::string const& iModelId, std::string const& changesetId,
 			std::string const& ECSQLQuery, int offset, int count,

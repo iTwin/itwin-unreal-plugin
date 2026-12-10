@@ -99,12 +99,15 @@ public:
 		bool const bSpawnNewTileset = (Tileset == nullptr);
 
 		// *before* SpawnActor otherwise Cesium will create its own default georef
-		auto&& Geoloc = FITwinGeolocation::Get(*Owner.GetWorld());
+		UWorld* World = Owner.GetWorld();
+		if (!ensure(World))
+			return;
+		auto&& Geoloc = FITwinGeolocation::Get(*World);
 		if (bSpawnNewTileset)
 		{
 			FActorSpawnParameters SpawnParams;
 			SpawnParams.Owner = &Owner;
-			Tileset = Owner.GetWorld()->SpawnActor<ACesium3DTileset>(SpawnParams);
+			Tileset = World->SpawnActor<ACesium3DTileset>(SpawnParams);
 		}
 #if WITH_EDITOR
 		Tileset->SetActorLabel(Owner.GetActorLabel() + TEXT(" tileset"));
@@ -130,21 +133,13 @@ public:
 			if (Geoloc->GeoReference->GetOriginPlacement() == EOriginPlacement::TrueOrigin
 				|| Geoloc->bCanBypassCurrentLocation)
 			{
-				Geoloc->bCanBypassCurrentLocation = false;
 				// Common geolocation is not yet inited, use the location of this reality data.
-				Geoloc->GeoReference->SetOriginPlacement(EOriginPlacement::CartographicOrigin);
-				Geoloc->GeoReference->SetOriginLatitude(Latitude);
-				Geoloc->GeoReference->SetOriginLongitude(Longitude);
-				Geoloc->GeoReference->SetOriginHeight(0);
-				Geoloc->bNeedElevationEvaluation = true;
-
-				// update decoration geo-reference
-				AITwinDecorationHelper* DecoHelper = Cast<AITwinDecorationHelper>(UGameplayStatics::GetActorOfClass(Owner.GetWorld(), AITwinDecorationHelper::StaticClass()));
-				if (DecoHelper)
-				{
-					FVector latLongHeight(Latitude, Longitude, 0);
-					DecoHelper->SetDecoGeoreference(latLongHeight);
-				}
+				Geoloc->SetCartographicLocation(*World, FITwinCartographicLocation{
+					.Latitude = Latitude,
+					.Longitude = Longitude,
+					.Height = std::nullopt
+				});
+				Geoloc->bCanBypassCurrentLocation = false;
 			}
 			Tileset->SetGeoreference(Geoloc->GeoReference.Get());
 		}

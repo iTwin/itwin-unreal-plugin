@@ -37,7 +37,7 @@ void TTestHelperSingleton<TTestHelperClass>::ResetInstance()
 {
 	if (Singleton)
 	{
-		check(Singleton->PostCondition());
+		ensure(Singleton->PostCondition());
 
 		// Perform custom reset logic if needed.
 		Singleton->OnReset();

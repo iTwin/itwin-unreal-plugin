@@ -8,12 +8,12 @@
 
 #include <Helpers/ITwinBrushHelper.h>
 
+#include <Callouts/ITwinCallout.h>
+
 #include <Components/StaticMeshComponent.h>
 #include <Engine/World.h>
 #include <Engine/StaticMesh.h>
 #include <Engine/StaticMeshActor.h>
-
-
 #include <Engine/World.h>
 #include <Materials/MaterialInstanceDynamic.h>
 #include <UObject/Package.h>
@@ -26,6 +26,7 @@ class FITwinBrushHelper::FImpl
 {
 public:
 	TObjectPtr<AStaticMeshActor> BrushSphere = nullptr;
+	TOptional<AITwinCallout::FInteractionDisablerScope> CalloutInteractionDisabler;
 
 	void InitBrushSphere(UWorld& World);
 };
@@ -73,6 +74,13 @@ void FITwinBrushHelper::ShowBrushSphere()
 	if (Impl->BrushSphere)
 	{
 		Impl->BrushSphere->SetActorHiddenInGame(false);
+
+		// Disable callout interaction while the brush sphere is visible. This applies to all tools
+		// using a brush (population, forms/annotations creation).
+		if (bAutoDisableCalloutInteractions && !Impl->CalloutInteractionDisabler.IsSet())
+		{
+			Impl->CalloutInteractionDisabler.Emplace(Impl->BrushSphere->GetWorld());
+		}
 	}
 }
 
@@ -81,6 +89,9 @@ void FITwinBrushHelper::HideBrushSphere()
 	if (Impl->BrushSphere)
 	{
 		Impl->BrushSphere->SetActorHiddenInGame(true);
+
+		// Restore button interactions for all callouts.
+		Impl->CalloutInteractionDisabler.Reset();
 	}
 }
 
